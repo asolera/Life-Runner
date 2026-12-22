@@ -13,8 +13,9 @@ export type ObstacleKind =
   | 'hole'
   | 'car_static'
   | 'car_moving'
-  | 'cat'
-  | 'dog';
+  | 'cat_orange'
+  | 'cat_tuxedo'
+  | 'cat_black';
 
 export interface HudSnapshot {
   phase: GamePhase;
@@ -26,6 +27,7 @@ export interface HudSnapshot {
   veggiesCollected: number;
   easterEggsDone: number;
   isBoosted: boolean;
+  isRaining: boolean;
 }
 
 export interface FloatingFeedback {

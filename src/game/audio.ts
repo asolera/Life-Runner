@@ -58,6 +58,9 @@ function loadMusicPref(): boolean {
 export class SoundEffects {
   private ctx: AudioContext | null = null;
   private musicMasterGain: GainNode | null = null;
+  private rainGain: GainNode | null = null;
+  private rainSource: AudioBufferSourceNode | null = null;
+  private targetRainLevel = 0;
   private sfxMuted = false;
   private musicEnabled = loadMusicPref();
   private musicRunning = false;
@@ -105,10 +108,61 @@ export class SoundEffects {
 
   public setMuted(muted: boolean): void {
     this.sfxMuted = muted;
+    this.updateRainAudioGain();
   }
 
   public isMuted(): boolean {
     return this.sfxMuted;
+  }
+
+  public setRainLevel(level: number): void {
+    this.targetRainLevel = Math.max(0, Math.min(1, level));
+    if (this.targetRainLevel > 0.02 && this.ctx && this.ctx.state === 'running') {
+      this.ensureRainNode();
+    }
+    this.updateRainAudioGain();
+  }
+
+  private ensureRainNode(): void {
+    if (this.rainSource || !this.ctx) return;
+    const sampleRate = this.ctx.sampleRate;
+    const bufferLength = sampleRate * 2;
+    const buffer = this.ctx.createBuffer(1, bufferLength, sampleRate);
+    const data = buffer.getChannelData(0);
+    let lastOut = 0;
+    for (let i = 0; i < bufferLength; i++) {
+      const white = Math.random() * 2 - 1;
+      // Soft pink-ish filtered noise for gentle cozy rain patter
+      data[i] = (lastOut + 0.06 * white) / 1.06;
+      lastOut = data[i];
+      data[i] *= 2.4;
+    }
+
+    const source = this.ctx.createBufferSource();
+    source.buffer = buffer;
+    source.loop = true;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.value = 1150;
+    filter.Q.value = 0.65;
+
+    const gain = this.ctx.createGain();
+    gain.gain.value = 0.0001;
+
+    source.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.ctx.destination);
+    source.start();
+
+    this.rainSource = source;
+    this.rainGain = gain;
+  }
+
+  private updateRainAudioGain(): void {
+    if (!this.ctx || !this.rainGain) return;
+    const target = this.sfxMuted || this.isPausedByTab ? 0 : this.targetRainLevel * 0.095;
+    this.rainGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.25);
   }
 
   public isMusicEnabled(): boolean {
@@ -390,6 +444,33 @@ export class SoundEffects {
     });
   }
 
+  public playFriendlyCat(): void {
+    if (this.sfxMuted) return;
+    this.unlock();
+    if (!this.ctx) return;
+
+    const now = this.ctx.currentTime;
+    // Sweet ascending happy chime for hugging the orange sibling cat (+30!)
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((freq, idx) => {
+      if (!this.ctx) return;
+      const start = now + idx * 0.055;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, start);
+
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(0.13, start + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.24);
+
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.25);
+    });
+  }
+
   public playGameOver(): void {
     if (this.sfxMuted) return;
     this.unlock();
@@ -416,6 +497,15 @@ export class SoundEffects {
     document.removeEventListener('visibilitychange', this.boundVisibilityChange);
     this.removeFirstGestureListeners();
     this.stopMusicLoop();
+    if (this.rainSource) {
+      try {
+        this.rainSource.stop();
+      } catch {
+        // ignore if already stopped
+      }
+      this.rainSource = null;
+      this.rainGain = null;
+    }
     if (this.ctx) {
       void this.ctx.close();
       this.ctx = null;

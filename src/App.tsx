@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowLeftRight,
   ArrowUp,
+  CloudRain,
   HelpCircle,
   Home,
   Music,
@@ -30,6 +31,7 @@ const INITIAL_HUD: HudSnapshot = {
   veggiesCollected: 0,
   easterEggsDone: 0,
   isBoosted: false,
+  isRaining: false,
 };
 
 const SWIPE_THRESHOLD_PX = 28;
@@ -369,6 +371,9 @@ export default function App() {
               <span className="text-xs sm:text-sm font-semibold text-stone-100 whitespace-nowrap">
                 {hud.biomeLabel}
               </span>
+              {hud.isRaining && (
+                <CloudRain className="w-4 h-4 text-sky-300 shrink-0" aria-label="Chovendo" />
+              )}
             </div>
 
             <button

@@ -18,10 +18,10 @@ export interface BiomeConfig {
 export const BIOME_ORDER: BiomeId[] = ['school', 'forest', 'home'];
 
 /** Distance (in world units) spent in each biome before smoothly transitioning to the next */
-export const BIOME_LENGTH = 260;
+export const BIOME_LENGTH = 135;
 
 /** Length of the smooth visual transition window at the end of each biome */
-export const BIOME_BLEND_WINDOW = 55;
+export const BIOME_BLEND_WINDOW = 32;
 
 export const BIOMES: Record<BiomeId, BiomeConfig> = {
   school: {

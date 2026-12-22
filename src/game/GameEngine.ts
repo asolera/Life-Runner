@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { SoundEffects } from './audio';
-import { BIOMES, evaluateBiomeAtDistance } from './biomes';
+import { BIOME_BLEND_WINDOW, BIOME_LENGTH, BIOMES, evaluateBiomeAtDistance } from './biomes';
 import { animatePlayer, createPlayerModel, type PlayerRig } from './playerModel';
 import { createProceduralTextures, type ProceduralTextureSet } from './textures';
 import type {
@@ -64,6 +64,8 @@ interface BendableTrackMesh {
 // Reusable math objects (zero GC allocations inside render loop)
 const _projVec = new THREE.Vector3();
 const _tmpColor = new THREE.Color();
+const _stormSkyColor = new THREE.Color('#5d7085');
+const _stormFogColor = new THREE.Color('#6f8296');
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -125,6 +127,13 @@ export class GameEngine {
   private boostPads: BoostPadEntity[] = [];
   private scenery: SceneryItem[] = [];
   private particles: ParticleSlot[] = [];
+
+  // 3D Rainstorm system (1 single LineSegments draw call, activated after exiting the first forest)
+  private rainIntensity = 0;
+  private rainLines: THREE.LineSegments | null = null;
+  private rainPositions: Float32Array | null = null;
+  private rainSpeeds: Float32Array | null = null;
+  private readonly rainDropCount = 220;
 
   // Game state
   private phase: GamePhase = 'menu';
@@ -320,8 +329,9 @@ export class GameEngine {
     this.scene.add(this.player.root);
     this.scene.add(this.player.contactShadow);
 
-    // 8. Pre-allocated particle pool (dust & sparkle bursts)
+    // 8. Pre-allocated particle pool (dust & sparkle bursts) + single-draw-call 3D rainstorm
     this.initParticlePool();
+    this.initRainSystem();
 
     // 9. Populate initial school gate & scenic corridor so start screen looks alive immediately!
     this.populateInitialScenery();
@@ -367,6 +377,7 @@ export class GameEngine {
 
   public setPaused(paused: boolean): void {
     this.paused = paused;
+    this.sound.setRainLevel(paused ? 0 : this.phase === 'playing' ? this.rainIntensity : 0);
     if (!paused) {
       this.lastTimestamp = performance.now();
     }
@@ -462,6 +473,12 @@ export class GameEngine {
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.boundContextRestored);
 
     this.clearDynamicEntities();
+    if (this.rainLines) {
+      this.scene.remove(this.rainLines);
+      this.rainLines.geometry.dispose();
+      (this.rainLines.material as THREE.Material).dispose();
+      this.rainLines = null;
+    }
     this.textures.dispose();
     this.materials.dispose();
     this.roadMaterial.dispose();
@@ -515,6 +532,20 @@ export class GameEngine {
       xPercent: screen.x,
       yPercent: screen.y,
     });
+
+    // Binky Easter Egg awards +2 bonus points!
+    if (kind === 'binky') {
+      this.score += 2;
+      this.callbacks.onFeedback({
+        id: this.nextFeedbackId++,
+        kind: 'score',
+        text: '+2',
+        color: '#FDE047',
+        xPercent: Math.min(86, screen.x + 7),
+        yPercent: Math.min(80, screen.y + 4),
+      });
+      this.pushHud(true);
+    }
   }
 
   private resetWorldForRun(): void {
@@ -570,7 +601,19 @@ export class GameEngine {
     this.player.bodyGroup.scale.set(1, 1, 1);
     this.player.contactShadow.visible = true;
 
-    this.applyBiomeVisuals(0);
+    this.rainIntensity = 0;
+    if (this.rainLines) {
+      this.rainLines.visible = false;
+      (this.rainLines.material as THREE.LineBasicMaterial).opacity = 0;
+    }
+    this.fog.near = 40;
+    this.fog.far = 114;
+    this.roadMaterial.roughness = 0.88;
+    this.roadMaterial.metalness = 0.02;
+    this.sunLight.intensity = 1.65;
+    this.sound.setRainLevel(0);
+
+    this.applyBiomeVisuals(0, 0);
     this.populateInitialScenery();
   }
 
@@ -830,13 +873,15 @@ export class GameEngine {
       return 'hole';
     }
 
-    // Urban biomes: Escola & Casa include cars (parked & moving), cats, dogs, holes, barriers & rocks!
+    // Urban biomes: Escola & Casa include cars (parked & moving), Life's 3 sibling cats, holes, barriers & rocks!
+    // Orange sibling cat spawns less frequently because colliding with him is a secret +30 pts heart Easter Egg!
     if (r < 0.22) return 'car_static';
-    if (r < 0.36 && !alreadyHasMovingCar) return 'car_moving';
-    if (r < 0.5) return 'cat';
-    if (r < 0.64) return 'dog';
-    if (r < 0.77) return 'high_branch';
-    if (r < 0.89) return 'hole';
+    if (r < 0.34 && !alreadyHasMovingCar) return 'car_moving';
+    if (r < 0.49) return 'cat_tuxedo';
+    if (r < 0.64) return 'cat_black';
+    if (r < 0.71) return 'cat_orange';
+    if (r < 0.82) return 'high_branch';
+    if (r < 0.92) return 'hole';
     return 'rock_stump';
   }
 
@@ -854,18 +899,38 @@ export class GameEngine {
   // BIOME SMOOTH VISUAL TRANSITIONS
   // ==========================================================================
 
-  private applyBiomeVisuals(distance: number): void {
+  private applyBiomeVisuals(distance: number, dt: number): void {
     const blend = evaluateBiomeAtDistance(distance);
     const fromCfg = BIOMES[blend.currentBiome];
     const toCfg = BIOMES[blend.nextBiome];
     const t = blend.blendAlpha;
 
-    // Sky & Fog smooth interpolation
+    // Rainstorm activates once Life leaves the Forest the first time and enters the urban Home biome!
+    const rainStartDistance = BIOME_LENGTH * 2 - BIOME_BLEND_WINDOW * 0.5;
+    const rainTarget = distance >= rainStartDistance ? 1 : 0;
+    const wasRainingHud = this.rainIntensity > 0.35;
+    this.rainIntensity =
+      dt > 0 ? THREE.MathUtils.damp(this.rainIntensity, rainTarget, 0.85, dt) : rainTarget;
+
+    // Sky & Fog smooth interpolation (+ stormy rain tint when raining)
     _tmpColor.copy(fromCfg.skyColor).lerp(toCfg.skyColor, t);
+    if (this.rainIntensity > 0.005) {
+      _tmpColor.lerp(_stormSkyColor, this.rainIntensity * 0.58);
+    }
     (this.scene.background as THREE.Color).copy(_tmpColor);
 
     _tmpColor.copy(fromCfg.fogColor).lerp(toCfg.fogColor, t);
+    if (this.rainIntensity > 0.005) {
+      _tmpColor.lerp(_stormFogColor, this.rainIntensity * 0.6);
+    }
     this.fog.color.copy(_tmpColor);
+
+    // Pull fog closer & make road wet/glossy during rainstorm to raise visual difficulty
+    this.fog.near = THREE.MathUtils.lerp(40, 24, this.rainIntensity);
+    this.fog.far = THREE.MathUtils.lerp(114, 80, this.rainIntensity);
+    this.roadMaterial.roughness = THREE.MathUtils.lerp(0.88, 0.32, this.rainIntensity);
+    this.roadMaterial.metalness = THREE.MathUtils.lerp(0.02, 0.18, this.rainIntensity);
+    this.sunLight.intensity = THREE.MathUtils.lerp(1.65, 1.0, this.rainIntensity);
 
     // Track, curbs & side ground tint
     this.roadMaterial.color.copy(fromCfg.roadColor).lerp(toCfg.roadColor, t);
@@ -877,13 +942,96 @@ export class GameEngine {
     this.hemiLight.groundColor.copy(fromCfg.hemiGroundColor).lerp(toCfg.hemiGroundColor, t);
     this.sunLight.color.copy(fromCfg.sunColor).lerp(toCfg.sunColor, t);
 
+    // Gentle procedural rain sound synced with gameplay
+    this.sound.setRainLevel(this.phase === 'playing' && !this.paused ? this.rainIntensity : 0);
+
     // Probabilistically blend newly spawned scenery/obstacles across the transition window
     this.activeSpawnBiome = Math.random() < t ? blend.nextBiome : blend.currentBiome;
 
-    if (this.currentBiome !== blend.displayBiome) {
+    if (this.currentBiome !== blend.displayBiome || (this.rainIntensity > 0.35) !== wasRainingHud) {
       this.currentBiome = blend.displayBiome;
       this.pushHud(true);
     }
+  }
+
+  private initRainSystem(): void {
+    const count = this.rainDropCount;
+    const positions = new Float32Array(count * 6);
+    const speeds = new Float32Array(count);
+
+    for (let i = 0; i < count; i++) {
+      const x = (Math.random() - 0.5) * 18;
+      const y = Math.random() * 14;
+      const z = 7 - Math.random() * 48;
+      const len = 0.72 + Math.random() * 0.45;
+      speeds[i] = 22 + Math.random() * 10;
+
+      const idx = i * 6;
+      positions[idx] = x;
+      positions[idx + 1] = y;
+      positions[idx + 2] = z;
+      positions[idx + 3] = x - 0.14;
+      positions[idx + 4] = y - len;
+      positions[idx + 5] = z + 0.08;
+    }
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    const material = new THREE.LineBasicMaterial({
+      color: 0xdbeafe,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    });
+
+    const lines = new THREE.LineSegments(geometry, material);
+    lines.frustumCulled = false;
+    lines.visible = false;
+    this.scene.add(lines);
+
+    this.rainLines = lines;
+    this.rainPositions = positions;
+    this.rainSpeeds = speeds;
+  }
+
+  private updateRain(dt: number, forwardSpeed: number): void {
+    if (!this.rainLines || !this.rainPositions || !this.rainSpeeds) return;
+
+    const visible = this.rainIntensity > 0.02;
+    this.rainLines.visible = visible;
+    if (!visible) return;
+
+    const mat = this.rainLines.material as THREE.LineBasicMaterial;
+    mat.opacity = this.rainIntensity * 0.58;
+
+    const pos = this.rainPositions;
+    const speeds = this.rainSpeeds;
+    const count = this.rainDropCount;
+    const windX = -3.8 * dt;
+    const dz = forwardSpeed * 0.55 * dt;
+
+    for (let i = 0; i < count; i++) {
+      const idx = i * 6;
+      let x = pos[idx] + windX;
+      let y = pos[idx + 1] - speeds[i] * dt;
+      let z = pos[idx + 2] + dz;
+
+      if (y < -0.2 || z > 8.5) {
+        x = this.playerX + (Math.random() - 0.5) * 18;
+        y = 11.5 + Math.random() * 4.5;
+        z = 7 - Math.random() * 48;
+      }
+
+      const len = 0.78 + (speeds[i] - 22) * 0.04;
+      pos[idx] = x;
+      pos[idx + 1] = y;
+      pos[idx + 2] = z;
+      pos[idx + 3] = x - 0.14;
+      pos[idx + 4] = y - len;
+      pos[idx + 5] = z + 0.08;
+    }
+
+    (this.rainLines.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
   }
 
   // ==========================================================================
@@ -998,6 +1146,7 @@ export class GameEngine {
     this.camShakeTimer = 0.38;
     this.camShakeIntensity = 0.36;
 
+    this.sound.setRainLevel(0);
     this.sound.playGameOver();
     this.spawnDustBurst(this.playerX, Math.max(0.2, this.playerY + 0.3), 0, 14, 0xf2e4d0);
 
@@ -1066,6 +1215,7 @@ export class GameEngine {
         dt,
       });
 
+      this.updateRain(dt, 2.5);
       this.updateCamera(dt);
       return;
     }
@@ -1105,8 +1255,9 @@ export class GameEngine {
     this.textures.roadTexture.offset.y += stepDist * 0.08;
     this.textures.sideGroundTexture.offset.y += stepDist * 0.114;
 
-    // Smooth biome transition
-    this.applyBiomeVisuals(this.distance);
+    // Smooth biome transition & rainstorm progression
+    this.applyBiomeVisuals(this.distance, dt);
+    this.updateRain(dt, effectiveSpeed);
 
     // 2. Player horizontal lane damping + tilt calculation
     this.prevPlayerX = this.playerX;
@@ -1280,9 +1431,12 @@ export class GameEngine {
       const obsBaseX = obs.lane * LANE_WIDTH;
       this.applyCurveToObject(obs.group, obsBaseX, oz);
 
-      // Animate pet tails subtly
+      // Animate cat tails subtly (+ happy little hop if Life just hugged the orange cat!)
       if (obs.animatedPart) {
         obs.animatedPart.rotation.z = Math.sin(this.idleTime * 11 + i) * 0.38;
+      }
+      if (obs.isFriendlyOrangeCat && obs.triggered) {
+        obs.group.position.y = Math.abs(Math.sin(this.idleTime * 14)) * 0.36;
       }
 
       // Collision check when near player Z = 0 (at z = 0 curve offset is 0, so logical baseX matches visuals!)
@@ -1298,8 +1452,35 @@ export class GameEngine {
             // Solid 3D obstacle check (jump clears low_log; slide clears high_branch!)
             const yOverlap = playerBottom < obs.maxY - 0.05 && playerTop > obs.minY + 0.05;
             if (yOverlap) {
-              this.triggerGameOver(false);
-              return;
+              if (obs.isFriendlyOrangeCat) {
+                // Secret Easter Egg: Life adores her orange sibling cat -> +30 pts + heart instead of Game Over!
+                if (!obs.triggered) {
+                  obs.triggered = true;
+                  this.score += 30;
+                  this.sound.playFriendlyCat();
+                  this.spawnSparkleBurst(obsBaseX, 0.95, 0, 14, 0xff9ec4);
+
+                  const screen = this.projectToScreenPercent(obsBaseX, 1.35, 0);
+                  this.callbacks.onFeedback({
+                    id: this.nextFeedbackId++,
+                    kind: 'heart',
+                    xPercent: screen.x,
+                    yPercent: screen.y,
+                  });
+                  this.callbacks.onFeedback({
+                    id: this.nextFeedbackId++,
+                    kind: 'score',
+                    text: '+30',
+                    color: '#FDBA74',
+                    xPercent: Math.min(86, screen.x + 8),
+                    yPercent: Math.max(16, screen.y - 4),
+                  });
+                  this.pushHud(true);
+                }
+              } else {
+                this.triggerGameOver(false);
+                return;
+              }
             }
           }
         }
@@ -1458,6 +1639,7 @@ export class GameEngine {
       veggiesCollected: this.veggiesCollected,
       easterEggsDone: this.easterEggsDone,
       isBoosted: this.boostTimer > 0,
+      isRaining: this.rainIntensity > 0.35,
     };
     this.callbacks.onHudUpdate(snapshot);
   }

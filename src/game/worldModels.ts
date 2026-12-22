@@ -44,11 +44,11 @@ export interface WorldMaterialLibrary {
   boostBorder: THREE.MeshStandardMaterial;
   boostChevron: THREE.MeshBasicMaterial;
   catOrange: THREE.MeshStandardMaterial;
+  catOrangeStripe: THREE.MeshStandardMaterial;
   catCream: THREE.MeshStandardMaterial;
-  catDark: THREE.MeshStandardMaterial;
-  dogGolden: THREE.MeshStandardMaterial;
-  dogBrown: THREE.MeshStandardMaterial;
-  collarRed: THREE.MeshStandardMaterial;
+  catBlack: THREE.MeshStandardMaterial;
+  catEyeGreen: THREE.MeshStandardMaterial;
+  catNosePink: THREE.MeshStandardMaterial;
   petEye: THREE.MeshStandardMaterial;
   flowerColors: THREE.MeshStandardMaterial[];
   dispose: () => void;
@@ -234,13 +234,20 @@ export function createWorldMaterials(): WorldMaterialLibrary {
         opacity: 0.95,
       }),
     ),
-    catOrange: reg(new THREE.MeshStandardMaterial({ color: 0xe6843c, roughness: 0.78 })),
-    catCream: reg(new THREE.MeshStandardMaterial({ color: 0xf5e8d3, roughness: 0.8 })),
-    catDark: reg(new THREE.MeshStandardMaterial({ color: 0x2c2a30, roughness: 0.8 })),
-    dogGolden: reg(new THREE.MeshStandardMaterial({ color: 0xd9a05b, roughness: 0.82 })),
-    dogBrown: reg(new THREE.MeshStandardMaterial({ color: 0x7a4e32, roughness: 0.85 })),
-    collarRed: reg(new THREE.MeshStandardMaterial({ color: 0xd63c3c, roughness: 0.4 })),
-    petEye: reg(new THREE.MeshStandardMaterial({ color: 0x151518, roughness: 0.1, metalness: 0.2 })),
+    catOrange: reg(new THREE.MeshStandardMaterial({ color: 0xe88a34, roughness: 0.76 })),
+    catOrangeStripe: reg(new THREE.MeshStandardMaterial({ color: 0xc25c1a, roughness: 0.82 })),
+    catCream: reg(new THREE.MeshStandardMaterial({ color: 0xfaf6f0, roughness: 0.78 })),
+    catBlack: reg(new THREE.MeshStandardMaterial({ color: 0x1b1b21, roughness: 0.58 })),
+    catEyeGreen: reg(
+      new THREE.MeshStandardMaterial({
+        color: 0xc5e34b,
+        emissive: 0x627c14,
+        emissiveIntensity: 0.45,
+        roughness: 0.18,
+      }),
+    ),
+    catNosePink: reg(new THREE.MeshStandardMaterial({ color: 0xeba0a8, roughness: 0.45 })),
+    petEye: reg(new THREE.MeshStandardMaterial({ color: 0x111115, roughness: 0.08, metalness: 0.15 })),
     flowerColors: [
       reg(new THREE.MeshStandardMaterial({ color: 0xf472b6, roughness: 0.6 })),
       reg(new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.6 })),
@@ -264,9 +271,12 @@ export interface ObstacleEntity {
   minY: number;
   maxY: number;
   isHole: boolean;
+  /** True for Life's favorite orange sibling cat (Easter Egg: +30 pts + heart instead of Game Over!) */
+  isFriendlyOrangeCat: boolean;
+  triggered: boolean;
   /** Extra forward speed (units/sec toward player) for moving cars */
   extraSpeed: number;
-  /** Optional animated child (dog/cat tail, car wheels) */
+  /** Optional animated child (cat tail) */
   animatedPart?: THREE.Object3D;
 }
 
@@ -317,6 +327,7 @@ export function buildObstacle(
   let minY = 0;
   let maxY = 1.6;
   let isHole = false;
+  let isFriendlyOrangeCat = false;
   let extraSpeed = 0;
   let animatedPart: THREE.Object3D | undefined;
 
@@ -547,135 +558,144 @@ export function buildObstacle(
     minY = 0;
     maxY = 1.95;
     extraSpeed = kind === 'car_moving' ? 5.8 : 0;
-  } else if (kind === 'cat') {
-    // Distinct geometric neighborhood cat (orange tabby or tuxedo) blocking the lane
-    const isTuxedo = Math.random() < 0.45;
-    const coatMat = isTuxedo ? mats.catDark : mats.catOrange;
-    const bellyMat = mats.catCream;
+  } else if (kind === 'cat_orange' || kind === 'cat_tuxedo' || kind === 'cat_black') {
+    // Life's 3 real sibling cats modeled after the user's photo:
+    // 1. cat_orange: Ginger & white tabby (Life's favorite -> secret +30 pts + heart Easter Egg!)
+    // 2. cat_black: Sleek solid black cat with bright yellow-green eyes
+    // 3. cat_tuxedo: Black & white tuxedo cat with white chest/muzzle, white flank patch & black nose smudge
+    isFriendlyOrangeCat = kind === 'cat_orange';
+    const coatMat = kind === 'cat_orange' ? mats.catOrange : mats.catBlack;
+    const whiteMat = mats.catCream;
 
-    const body = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.56, 1.05), coatMat);
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.56, 1.06), coatMat);
     body.position.set(0, 0.54, 0);
     body.castShadow = true;
     group.add(body);
 
-    const chest = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.44, 0.22), bellyMat);
-    chest.position.set(0, 0.48, 0.46);
-    group.add(chest);
+    // Coat markings specific to each sibling cat
+    if (kind === 'cat_orange') {
+      // Ginger tabby stripes along back & flanks
+      for (const sz of [-0.3, -0.02, 0.24]) {
+        const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.16, 0.11), mats.catOrangeStripe);
+        stripe.position.set(0, 0.74, sz);
+        group.add(stripe);
+      }
+      // Large fluffy white bib/chest (just like the photo)
+      const chest = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.48, 0.26), whiteMat);
+      chest.position.set(0, 0.46, 0.46);
+      group.add(chest);
+    } else if (kind === 'cat_tuxedo') {
+      // White chest bib & distinctive white flank patch from the photo
+      const chest = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.46, 0.24), whiteMat);
+      chest.position.set(0, 0.47, 0.46);
+      group.add(chest);
 
-    const head = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.48, 0.52), coatMat);
-    head.position.set(0, 0.94, 0.38);
+      const flankPatch = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.22, 0.34), whiteMat);
+      flankPatch.position.set(0, 0.38, -0.08);
+      group.add(flankPatch);
+    }
+
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.5, 0.54), coatMat);
+    head.position.set(0, 0.96, 0.38);
     head.castShadow = true;
     group.add(head);
 
-    // Pointed triangular cat ears
+    // Facial markings & nose matching each sibling cat
+    if (kind === 'cat_orange') {
+      // White lower face/cheeks + narrow white blaze between eyes + pink nose
+      const muzzle = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.22, 0.12), whiteMat);
+      muzzle.position.set(0, 0.85, 0.63);
+      group.add(muzzle);
+
+      const blaze = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.22, 0.08), whiteMat);
+      blaze.position.set(0, 1.0, 0.64);
+      group.add(blaze);
+
+      const nose = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.07, 0.06), mats.catNosePink);
+      nose.position.set(0, 0.89, 0.7);
+      group.add(nose);
+    } else if (kind === 'cat_tuxedo') {
+      // White muzzle/cheeks with the signature black nose smudge in the center!
+      const muzzle = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.22, 0.12), whiteMat);
+      muzzle.position.set(0, 0.85, 0.63);
+      group.add(muzzle);
+
+      const noseSmudge = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, 0.08), mats.catBlack);
+      noseSmudge.position.set(0, 0.88, 0.68);
+      group.add(noseSmudge);
+    } else {
+      // Solid black cat: subtle sleek black muzzle & nose
+      const muzzle = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.16, 0.1), mats.catBlack);
+      muzzle.position.set(0, 0.86, 0.63);
+      group.add(muzzle);
+    }
+
+    // Pointed triangular cat ears & expressive yellow-green eyes with dark pupils
     const earGeo = new THREE.ConeGeometry(0.13, 0.28, 4);
-    [-0.18, 0.18].forEach((ex) => {
+    [-0.19, 0.19].forEach((ex) => {
       const ear = new THREE.Mesh(earGeo, coatMat);
-      ear.position.set(ex, 1.28, 0.38);
+      ear.position.set(ex, 1.3, 0.38);
       ear.rotation.y = Math.PI / 4;
       group.add(ear);
 
-      const eye = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.06), mats.petEye);
-      eye.position.set(ex * 0.75, 0.98, 0.64);
-      group.add(eye);
+      const iris = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.11, 0.05), mats.catEyeGreen);
+      iris.position.set(ex * 0.78, 1.0, 0.65);
+      group.add(iris);
+
+      const pupil = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.095, 0.06), mats.petEye);
+      pupil.position.set(ex * 0.78, 1.0, 0.665);
+      group.add(pupil);
     });
 
-    // 4 geometric legs
+    // 4 legs (white socks on orange tabby & tuxedo; solid black on black cat)
     const legGeo = new THREE.BoxGeometry(0.16, 0.34, 0.18);
+    const pawGeo = new THREE.BoxGeometry(0.17, 0.12, 0.22);
     [
       [-0.2, 0.17, 0.34],
       [0.2, 0.17, 0.34],
       [-0.2, 0.17, -0.34],
       [0.2, 0.17, -0.34],
     ].forEach(([lx, ly, lz]) => {
-      const leg = new THREE.Mesh(legGeo, isTuxedo ? bellyMat : coatMat);
-      leg.position.set(lx, ly, lz);
-      leg.castShadow = true;
-      group.add(leg);
-    });
-
-    // Upright swishing cat tail
-    const tailPivot = new THREE.Group();
-    tailPivot.position.set(0, 0.74, -0.5);
-    const tailBar = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 0.72, 8), coatMat);
-    tailBar.position.set(0, 0.34, -0.08);
-    tailBar.rotation.x = -0.22;
-    tailBar.castShadow = true;
-    tailPivot.add(tailBar);
-    group.add(tailPivot);
-    animatedPart = tailPivot;
-
-    halfWidth = 0.62;
-    halfDepth = 0.62;
-    minY = 0;
-    maxY = 1.48;
-  } else if (kind === 'dog') {
-    // Distinct geometric neighborhood dog (golden or brown coat, floppy ears, red collar, wagging tail)
-    const coatMat = Math.random() < 0.55 ? mats.dogGolden : mats.dogBrown;
-    const accentMat = coatMat === mats.dogGolden ? mats.dogBrown : mats.dogGolden;
-
-    const body = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.66, 1.24), coatMat);
-    body.position.set(0, 0.68, 0);
-    body.castShadow = true;
-    group.add(body);
-
-    const collar = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.14, 0.52), mats.collarRed);
-    collar.position.set(0, 0.94, 0.44);
-    group.add(collar);
-
-    const head = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.56, 0.62), coatMat);
-    head.position.set(0, 1.18, 0.52);
-    head.castShadow = true;
-    group.add(head);
-
-    const snout = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.28, 0.36), accentMat);
-    snout.position.set(0, 1.08, 0.92);
-    group.add(snout);
-
-    const nose = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.12, 0.08), mats.petEye);
-    nose.position.set(0, 1.15, 1.1);
-    group.add(nose);
-
-    // Floppy ears & eyes
-    [-0.34, 0.34].forEach((ex) => {
-      const ear = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.36, 0.26), accentMat);
-      ear.position.set(ex, 1.16, 0.46);
-      ear.rotation.z = ex > 0 ? -0.18 : 0.18;
-      group.add(ear);
-
-      const eye = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.06), mats.petEye);
-      eye.position.set(ex * 0.5, 1.26, 0.83);
-      group.add(eye);
-    });
-
-    // 4 sturdy legs
-    const legGeo = new THREE.BoxGeometry(0.2, 0.46, 0.22);
-    [
-      [-0.24, 0.23, 0.42],
-      [0.24, 0.23, 0.42],
-      [-0.24, 0.23, -0.42],
-      [0.24, 0.23, -0.42],
-    ].forEach(([lx, ly, lz]) => {
       const leg = new THREE.Mesh(legGeo, coatMat);
       leg.position.set(lx, ly, lz);
       leg.castShadow = true;
       group.add(leg);
+
+      if (kind === 'cat_tuxedo' || kind === 'cat_orange') {
+        const paw = new THREE.Mesh(pawGeo, whiteMat);
+        paw.position.set(lx, 0.06, lz + 0.02);
+        group.add(paw);
+      }
     });
 
-    // Wagging dog tail
+    // Upright swishing cat tail (banded stripes for the orange tabby!)
     const tailPivot = new THREE.Group();
-    tailPivot.position.set(0, 0.92, -0.62);
-    const tailMesh = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.52, 0.14), accentMat);
-    tailMesh.position.set(0, 0.24, -0.12);
-    tailMesh.rotation.x = -0.5;
-    tailPivot.add(tailMesh);
+    tailPivot.position.set(0, 0.74, -0.5);
+    const tailBar = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 0.74, 8), coatMat);
+    tailBar.position.set(0, 0.35, -0.08);
+    tailBar.rotation.x = -0.22;
+    tailBar.castShadow = true;
+    tailPivot.add(tailBar);
+
+    if (kind === 'cat_orange') {
+      for (const ty of [0.22, 0.44, 0.62]) {
+        const band = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.072, 0.072, 0.09, 8),
+          mats.catOrangeStripe,
+        );
+        band.position.set(0, ty, -0.08 + (0.35 - ty) * 0.22);
+        band.rotation.x = -0.22;
+        tailPivot.add(band);
+      }
+    }
+
     group.add(tailPivot);
     animatedPart = tailPivot;
 
-    halfWidth = 0.68;
-    halfDepth = 0.72;
+    halfWidth = 0.64;
+    halfDepth = 0.64;
     minY = 0;
-    maxY = 1.6;
+    maxY = 1.5;
   }
 
   return {
@@ -687,6 +707,8 @@ export function buildObstacle(
     minY,
     maxY,
     isHole,
+    isFriendlyOrangeCat,
+    triggered: false,
     extraSpeed,
     animatedPart,
   };
