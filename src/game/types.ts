@@ -17,6 +17,10 @@ export type ObstacleKind =
   | 'cat_tuxedo'
   | 'cat_black';
 
+export type WeatherState = 'clear' | 'light_rain' | 'storm';
+
+export type TimeOfDay = 'day' | 'sunset' | 'night';
+
 export interface HudSnapshot {
   phase: GamePhase;
   score: number;
@@ -27,7 +31,8 @@ export interface HudSnapshot {
   veggiesCollected: number;
   easterEggsDone: number;
   isBoosted: boolean;
-  isRaining: boolean;
+  weather: WeatherState;
+  timeOfDay: TimeOfDay;
 }
 
 export interface FloatingFeedback {

@@ -1,7 +1,12 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { SoundEffects } from './audio';
-import { BIOME_BLEND_WINDOW, BIOME_LENGTH, BIOMES, evaluateBiomeAtDistance } from './biomes';
+import {
+  BIOMES,
+  evaluateBiomeAtDistance,
+  evaluateTimeOfDay,
+  evaluateWeatherAtDistance,
+} from './biomes';
 import { animatePlayer, createPlayerModel, type PlayerRig } from './playerModel';
 import { createProceduralTextures, type ProceduralTextureSet } from './textures';
 import type {
@@ -12,8 +17,11 @@ import type {
   GamePhase,
   HudSnapshot,
   ObstacleKind,
+  TimeOfDay,
+  WeatherState,
 } from './types';
 import {
+  buildBackdropSceneryProp,
   buildBoostPad,
   buildCollectible,
   buildObstacle,
@@ -64,8 +72,22 @@ interface BendableTrackMesh {
 // Reusable math objects (zero GC allocations inside render loop)
 const _projVec = new THREE.Vector3();
 const _tmpColor = new THREE.Color();
-const _stormSkyColor = new THREE.Color('#5d7085');
-const _stormFogColor = new THREE.Color('#6f8296');
+const _sunsetSkyColor = new THREE.Color('#E87D4B');
+const _sunsetFogColor = new THREE.Color('#F2A679');
+const _sunsetSunColor = new THREE.Color('#FF9F5A');
+const _sunsetHemiSky = new THREE.Color('#FFB884');
+const _sunsetHemiGround = new THREE.Color('#5A3E4A');
+const _nightSkyColor = new THREE.Color('#0E162B');
+const _nightFogColor = new THREE.Color('#192442');
+const _nightSunColor = new THREE.Color('#A6C0F0');
+const _nightHemiSky = new THREE.Color('#354B80');
+const _nightHemiGround = new THREE.Color('#182034');
+const _stormSkyColor = new THREE.Color('#47576B');
+const _stormFogColor = new THREE.Color('#5A6B7E');
+const _lightningFlashColor = new THREE.Color('#E2F0FF');
+const _celestialDayColor = new THREE.Color('#FFF7D6');
+const _celestialSunsetColor = new THREE.Color('#FF7E47');
+const _celestialMoonColor = new THREE.Color('#EBF2FF');
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -126,14 +148,27 @@ export class GameEngine {
   private collectibles: CollectibleEntity[] = [];
   private boostPads: BoostPadEntity[] = [];
   private scenery: SceneryItem[] = [];
+  private backdropScenery: SceneryItem[] = [];
   private particles: ParticleSlot[] = [];
 
-  // 3D Rainstorm system (1 single LineSegments draw call, activated after exiting the first forest)
+  // Celestial sky (Sun/Moon & Stars for Sunset & Night modes)
+  private celestialOrb: THREE.Mesh | null = null;
+  private starField: THREE.Points | null = null;
+
+  // Dynamic alternating Weather & 3D Lightning system (single draw call each)
   private rainIntensity = 0;
+  private stormIntensity = 0;
+  private currentWeather: WeatherState = 'clear';
+  private currentTimeOfDay: TimeOfDay = 'day';
   private rainLines: THREE.LineSegments | null = null;
   private rainPositions: Float32Array | null = null;
   private rainSpeeds: Float32Array | null = null;
-  private readonly rainDropCount = 220;
+  private readonly rainDropCount = 320;
+
+  private lightningLines: THREE.LineSegments | null = null;
+  private lightningPositions: Float32Array | null = null;
+  private lightningFlash = 0;
+  private lightningCooldown = 2.6;
 
   // Game state
   private phase: GamePhase = 'menu';
@@ -188,6 +223,7 @@ export class GameEngine {
   // Spawner pacing
   private distUntilNextWave = 26;
   private distUntilNextScenery = 0;
+  private distUntilNextBackdrop = 0;
   private nextFeedbackId = 1;
 
   // Camera polish & screen shake
@@ -329,9 +365,11 @@ export class GameEngine {
     this.scene.add(this.player.root);
     this.scene.add(this.player.contactShadow);
 
-    // 8. Pre-allocated particle pool (dust & sparkle bursts) + single-draw-call 3D rainstorm
+    // 8. Pre-allocated particle pool + celestial sky + alternating 3D rain & lightning
     this.initParticlePool();
+    this.initCelestialSky();
     this.initRainSystem();
+    this.initLightningSystem();
 
     // 9. Populate initial school gate & scenic corridor so start screen looks alive immediately!
     this.populateInitialScenery();
@@ -479,6 +517,24 @@ export class GameEngine {
       (this.rainLines.material as THREE.Material).dispose();
       this.rainLines = null;
     }
+    if (this.lightningLines) {
+      this.scene.remove(this.lightningLines);
+      this.lightningLines.geometry.dispose();
+      (this.lightningLines.material as THREE.Material).dispose();
+      this.lightningLines = null;
+    }
+    if (this.celestialOrb) {
+      this.scene.remove(this.celestialOrb);
+      this.celestialOrb.geometry.dispose();
+      (this.celestialOrb.material as THREE.Material).dispose();
+      this.celestialOrb = null;
+    }
+    if (this.starField) {
+      this.scene.remove(this.starField);
+      this.starField.geometry.dispose();
+      (this.starField.material as THREE.Material).dispose();
+      this.starField = null;
+    }
     this.textures.dispose();
     this.materials.dispose();
     this.roadMaterial.dispose();
@@ -595,6 +651,7 @@ export class GameEngine {
 
     this.distUntilNextWave = 24;
     this.distUntilNextScenery = 0;
+    this.distUntilNextBackdrop = 0;
 
     this.player.root.position.set(0, 0, 0);
     this.player.bodyGroup.rotation.set(0, 0, 0);
@@ -602,15 +659,25 @@ export class GameEngine {
     this.player.contactShadow.visible = true;
 
     this.rainIntensity = 0;
+    this.stormIntensity = 0;
+    this.currentWeather = 'clear';
+    this.currentTimeOfDay = 'day';
+    this.lightningFlash = 0;
+    this.lightningCooldown = 2.6;
     if (this.rainLines) {
       this.rainLines.visible = false;
       (this.rainLines.material as THREE.LineBasicMaterial).opacity = 0;
+    }
+    if (this.lightningLines) {
+      this.lightningLines.visible = false;
+      (this.lightningLines.material as THREE.LineBasicMaterial).opacity = 0;
     }
     this.fog.near = 40;
     this.fog.far = 114;
     this.roadMaterial.roughness = 0.88;
     this.roadMaterial.metalness = 0.02;
     this.sunLight.intensity = 1.65;
+    this.hemiLight.intensity = 0.95;
     this.sound.setRainLevel(0);
 
     this.applyBiomeVisuals(0, 0);
@@ -637,6 +704,11 @@ export class GameEngine {
       this.scene.remove(item.group);
     }
     this.scenery = [];
+
+    for (const item of this.backdropScenery) {
+      this.scene.remove(item.group);
+    }
+    this.backdropScenery = [];
   }
 
   private registerBendableTrackMesh(mesh: THREE.Mesh): void {
@@ -721,6 +793,11 @@ export class GameEngine {
     for (let z = 6; z >= -112; z -= 7.5) {
       this.spawnSceneryPairAt(z, 'school');
     }
+
+    // Outer widescreen backdrop layer populated immediately so desktop view feels rich from frame 1!
+    for (let z = 8; z >= -114; z -= 9.5) {
+      this.spawnBackdropPairAt(z, 'school');
+    }
   }
 
   private spawnSceneryPairAt(z: number, biome: BiomeId): void {
@@ -735,6 +812,33 @@ export class GameEngine {
       prop.scale.setScalar(scaleJitter);
       this.scene.add(prop);
       this.scenery.push({ group: prop, baseX, z: propZ });
+    });
+  }
+
+  private spawnBackdropPairAt(z: number, biome: BiomeId): void {
+    ([-1, 1] as const).forEach((side) => {
+      // Mid-outer row (13..18 units out) + occasional far-outer silhouette (21..26 units out)
+      const prop = buildBackdropSceneryProp(biome, side, this.materials);
+      const lateralOffset = 13.5 + Math.random() * 5.2;
+      const baseX = side * lateralOffset;
+      const propZ = z + (Math.random() - 0.5) * 2.6;
+      prop.position.set(baseX, 0, propZ);
+      this.applyCurveToObject(prop, baseX, propZ);
+      const scaleJitter = 0.9 + Math.random() * 0.24;
+      prop.scale.setScalar(scaleJitter);
+      this.scene.add(prop);
+      this.backdropScenery.push({ group: prop, baseX, z: propZ });
+
+      if (Math.random() < 0.58) {
+        const farProp = buildBackdropSceneryProp(biome, side, this.materials);
+        const farX = side * (22.0 + Math.random() * 6.0);
+        const farZ = z + (Math.random() - 0.5) * 3.8;
+        farProp.position.set(farX, 0, farZ);
+        this.applyCurveToObject(farProp, farX, farZ);
+        farProp.scale.setScalar(1.0 + Math.random() * 0.3);
+        this.scene.add(farProp);
+        this.backdropScenery.push({ group: farProp, baseX: farX, z: farZ });
+      }
     });
   }
 
@@ -901,46 +1005,111 @@ export class GameEngine {
 
   private applyBiomeVisuals(distance: number, dt: number): void {
     const blend = evaluateBiomeAtDistance(distance);
+    const weather = evaluateWeatherAtDistance(distance);
+    const tod = evaluateTimeOfDay(distance);
+
     const fromCfg = BIOMES[blend.currentBiome];
     const toCfg = BIOMES[blend.nextBiome];
     const t = blend.blendAlpha;
 
-    // Rainstorm activates once Life leaves the Forest the first time and enters the urban Home biome!
-    const rainStartDistance = BIOME_LENGTH * 2 - BIOME_BLEND_WINDOW * 0.5;
-    const rainTarget = distance >= rainStartDistance ? 1 : 0;
-    const wasRainingHud = this.rainIntensity > 0.35;
+    // Smoothly damp alternating rain & storm intensities (clear <-> light_rain <-> storm!)
     this.rainIntensity =
-      dt > 0 ? THREE.MathUtils.damp(this.rainIntensity, rainTarget, 0.85, dt) : rainTarget;
+      dt > 0 ? THREE.MathUtils.damp(this.rainIntensity, weather.rainTarget, 0.72, dt) : weather.rainTarget;
+    this.stormIntensity =
+      dt > 0 ? THREE.MathUtils.damp(this.stormIntensity, weather.stormTarget, 0.72, dt) : weather.stormTarget;
 
-    // Sky & Fog smooth interpolation (+ stormy rain tint when raining)
+    const sw = tod.sunsetWeight;
+    const nw = tod.nightWeight;
+    const flash = this.lightningFlash;
+
+    // 1. Sky color: Biome -> Sunset -> Night -> Rain/Storm overcast -> Lightning Flash
     _tmpColor.copy(fromCfg.skyColor).lerp(toCfg.skyColor, t);
+    if (sw > 0.005) _tmpColor.lerp(_sunsetSkyColor, sw * 0.78);
+    if (nw > 0.005) _tmpColor.lerp(_nightSkyColor, nw * 0.92);
     if (this.rainIntensity > 0.005) {
-      _tmpColor.lerp(_stormSkyColor, this.rainIntensity * 0.58);
+      const overcastMix = this.rainIntensity * (0.36 + this.stormIntensity * 0.28) * (1 - nw * 0.45);
+      _tmpColor.lerp(_stormSkyColor, overcastMix);
+    }
+    if (flash > 0.01) {
+      _tmpColor.lerp(_lightningFlashColor, flash * 0.65);
     }
     (this.scene.background as THREE.Color).copy(_tmpColor);
 
+    // 2. Horizon Fog color & distance (tighter during heavy thunderstorm!)
     _tmpColor.copy(fromCfg.fogColor).lerp(toCfg.fogColor, t);
+    if (sw > 0.005) _tmpColor.lerp(_sunsetFogColor, sw * 0.78);
+    if (nw > 0.005) _tmpColor.lerp(_nightFogColor, nw * 0.92);
     if (this.rainIntensity > 0.005) {
-      _tmpColor.lerp(_stormFogColor, this.rainIntensity * 0.6);
+      const overcastMix = this.rainIntensity * (0.38 + this.stormIntensity * 0.28) * (1 - nw * 0.45);
+      _tmpColor.lerp(_stormFogColor, overcastMix);
+    }
+    if (flash > 0.01) {
+      _tmpColor.lerp(_lightningFlashColor, flash * 0.48);
     }
     this.fog.color.copy(_tmpColor);
 
-    // Pull fog closer & make road wet/glossy during rainstorm to raise visual difficulty
-    this.fog.near = THREE.MathUtils.lerp(40, 24, this.rainIntensity);
-    this.fog.far = THREE.MathUtils.lerp(114, 80, this.rainIntensity);
-    this.roadMaterial.roughness = THREE.MathUtils.lerp(0.88, 0.32, this.rainIntensity);
-    this.roadMaterial.metalness = THREE.MathUtils.lerp(0.02, 0.18, this.rainIntensity);
-    this.sunLight.intensity = THREE.MathUtils.lerp(1.65, 1.0, this.rainIntensity);
+    const fogTightness = this.rainIntensity * 0.5 + this.stormIntensity * 0.5;
+    this.fog.near = THREE.MathUtils.lerp(40, 23, fogTightness);
+    this.fog.far = THREE.MathUtils.lerp(114, 78, fogTightness);
 
-    // Track, curbs & side ground tint
+    // 3. Road wetness (glossy reflections when raining) + ground biome colors
+    this.roadMaterial.roughness = THREE.MathUtils.lerp(0.88, 0.28, this.rainIntensity);
+    this.roadMaterial.metalness = THREE.MathUtils.lerp(0.02, 0.2, this.rainIntensity);
     this.roadMaterial.color.copy(fromCfg.roadColor).lerp(toCfg.roadColor, t);
     this.curbMaterial.color.copy(fromCfg.curbColor).lerp(toCfg.curbColor, t);
     this.sideGroundMaterial.color.copy(fromCfg.sideGroundColor).lerp(toCfg.sideGroundColor, t);
 
-    // Lighting temperature transition
+    // 4. Lighting: Warm Sunset / Moonlit Night / Storm Overcast / Lightning Flash
     this.hemiLight.color.copy(fromCfg.hemiSkyColor).lerp(toCfg.hemiSkyColor, t);
+    if (sw > 0.005) this.hemiLight.color.lerp(_sunsetHemiSky, sw * 0.75);
+    if (nw > 0.005) this.hemiLight.color.lerp(_nightHemiSky, nw * 0.85);
+
     this.hemiLight.groundColor.copy(fromCfg.hemiGroundColor).lerp(toCfg.hemiGroundColor, t);
+    if (sw > 0.005) this.hemiLight.groundColor.lerp(_sunsetHemiGround, sw * 0.65);
+    if (nw > 0.005) this.hemiLight.groundColor.lerp(_nightHemiGround, nw * 0.8);
+
     this.sunLight.color.copy(fromCfg.sunColor).lerp(toCfg.sunColor, t);
+    if (sw > 0.005) this.sunLight.color.lerp(_sunsetSunColor, sw * 0.85);
+    if (nw > 0.005) this.sunLight.color.lerp(_nightSunColor, nw * 0.85);
+    if (flash > 0.01) this.sunLight.color.lerp(_lightningFlashColor, flash * 0.85);
+
+    // Keep night well-readable while clearly moody & atmospheric!
+    const baseSunIntensity = 1.65 - sw * 0.22 - nw * 0.78 - this.rainIntensity * 0.35 - this.stormIntensity * 0.22;
+    this.sunLight.intensity = Math.max(0.55, baseSunIntensity) + flash * 2.2;
+    this.hemiLight.intensity = Math.max(0.52, 0.95 - nw * 0.32 - this.stormIntensity * 0.14) + flash * 0.6;
+
+    // 5. Cozy glowing streetlamps & house/school windows shine brightly during Sunset, Night, and Storms!
+    const warmGlowFactor = Math.min(1, nw * 1.15 + sw * 0.55 + this.stormIntensity * 0.45);
+    this.materials.lampGlow.emissiveIntensity = THREE.MathUtils.lerp(0.5, 2.5, warmGlowFactor);
+    this.materials.windowWarm.emissiveIntensity = THREE.MathUtils.lerp(0.28, 1.95, warmGlowFactor);
+
+    // 6. Sun / Moon orb & twinkling starfield
+    if (this.celestialOrb) {
+      const orbMat = this.celestialOrb.material as THREE.MeshBasicMaterial;
+      if (nw >= 0.45) {
+        // Moon rises high during night
+        orbMat.color.copy(_celestialMoonColor);
+        const moonVis = THREE.MathUtils.clamp((nw - 0.45) / 0.35, 0, 1) * (1 - this.stormIntensity * 0.75);
+        orbMat.opacity = moonVis * 0.95;
+        this.celestialOrb.position.set(16, 20 + moonVis * 7, -124);
+        this.celestialOrb.scale.setScalar(1.0);
+        this.celestialOrb.visible = moonVis > 0.04;
+      } else {
+        // Sun sinks warm & big during Sunset, sits subtle & high during Day
+        orbMat.color.copy(_celestialDayColor).lerp(_celestialSunsetColor, sw);
+        const sunVis = (1 - nw * 2) * (1 - this.rainIntensity * 0.85);
+        orbMat.opacity = THREE.MathUtils.clamp(sunVis * (0.45 + sw * 0.55), 0, 1);
+        this.celestialOrb.position.set(-14 + sw * 8, 30 - sw * 17, -124);
+        this.celestialOrb.scale.setScalar(1.0 + sw * 0.55);
+        this.celestialOrb.visible = orbMat.opacity > 0.04;
+      }
+    }
+
+    if (this.starField) {
+      const starOpacity = nw * (1 - this.stormIntensity * 0.82) * 0.9;
+      (this.starField.material as THREE.PointsMaterial).opacity = starOpacity;
+      this.starField.visible = starOpacity > 0.03;
+    }
 
     // Gentle procedural rain sound synced with gameplay
     this.sound.setRainLevel(this.phase === 'playing' && !this.paused ? this.rainIntensity : 0);
@@ -948,10 +1117,68 @@ export class GameEngine {
     // Probabilistically blend newly spawned scenery/obstacles across the transition window
     this.activeSpawnBiome = Math.random() < t ? blend.nextBiome : blend.currentBiome;
 
-    if (this.currentBiome !== blend.displayBiome || (this.rainIntensity > 0.35) !== wasRainingHud) {
+    const displayWeather: WeatherState =
+      this.stormIntensity > 0.42
+        ? 'storm'
+        : this.rainIntensity > 0.2
+          ? 'light_rain'
+          : 'clear';
+
+    if (
+      this.currentBiome !== blend.displayBiome ||
+      this.currentWeather !== displayWeather ||
+      this.currentTimeOfDay !== tod.phase
+    ) {
       this.currentBiome = blend.displayBiome;
+      this.currentWeather = displayWeather;
+      this.currentTimeOfDay = tod.phase;
       this.pushHud(true);
     }
+  }
+
+  private initCelestialSky(): void {
+    // Sun / Moon luminous disc (fog: false so it gleams cleanly behind horizon mist)
+    const orbGeo = new THREE.SphereGeometry(4.4, 16, 12);
+    const orbMat = new THREE.MeshBasicMaterial({
+      color: 0xfff7d6,
+      transparent: true,
+      opacity: 0.45,
+      fog: false,
+      depthWrite: false,
+    });
+    const orb = new THREE.Mesh(orbGeo, orbMat);
+    orb.position.set(-14, 30, -124);
+    orb.frustumCulled = false;
+    this.scene.add(orb);
+    this.celestialOrb = orb;
+
+    // Night starfield dome (140 subtle stars, single Points draw call)
+    const starCount = 140;
+    const starPositions = new Float32Array(starCount * 3);
+    for (let i = 0; i < starCount; i++) {
+      const angle = (Math.random() - 0.5) * Math.PI * 1.15;
+      const elev = 0.16 + Math.random() * 0.65;
+      const radius = 128;
+      starPositions[i * 3] = Math.sin(angle) * Math.cos(elev) * radius;
+      starPositions[i * 3 + 1] = Math.sin(elev) * radius + 4;
+      starPositions[i * 3 + 2] = -Math.cos(angle) * Math.cos(elev) * radius;
+    }
+    const starGeo = new THREE.BufferGeometry();
+    starGeo.setAttribute('position', new THREE.BufferAttribute(starPositions, 3));
+    const starMat = new THREE.PointsMaterial({
+      color: 0xf1f5ff,
+      size: 0.85,
+      sizeAttenuation: true,
+      transparent: true,
+      opacity: 0,
+      fog: false,
+      depthWrite: false,
+    });
+    const stars = new THREE.Points(starGeo, starMat);
+    stars.frustumCulled = false;
+    stars.visible = false;
+    this.scene.add(stars);
+    this.starField = stars;
   }
 
   private initRainSystem(): void {
@@ -960,11 +1187,11 @@ export class GameEngine {
     const speeds = new Float32Array(count);
 
     for (let i = 0; i < count; i++) {
-      const x = (Math.random() - 0.5) * 18;
-      const y = Math.random() * 14;
-      const z = 7 - Math.random() * 48;
-      const len = 0.72 + Math.random() * 0.45;
-      speeds[i] = 22 + Math.random() * 10;
+      const x = (Math.random() - 0.5) * 26;
+      const y = Math.random() * 15;
+      const z = 7 - Math.random() * 52;
+      const len = 0.65 + Math.random() * 0.45;
+      speeds[i] = 19 + Math.random() * 11;
 
       const idx = i * 6;
       positions[idx] = x;
@@ -994,6 +1221,83 @@ export class GameEngine {
     this.rainSpeeds = speeds;
   }
 
+  private initLightningSystem(): void {
+    // Pre-allocated 12-segment jagged 3D lightning bolt (single LineSegments draw call)
+    const segCount = 12;
+    const positions = new Float32Array(segCount * 6);
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    const material = new THREE.LineBasicMaterial({
+      color: 0xeef6ff,
+      transparent: true,
+      opacity: 0,
+      fog: false,
+      depthWrite: false,
+    });
+    const lines = new THREE.LineSegments(geometry, material);
+    lines.frustumCulled = false;
+    lines.visible = false;
+    this.scene.add(lines);
+
+    this.lightningLines = lines;
+    this.lightningPositions = positions;
+  }
+
+  private triggerLightningBolt(): void {
+    if (!this.lightningLines || !this.lightningPositions) return;
+
+    const side = Math.random() < 0.5 ? -1 : 1;
+    let curX = side * (7 + Math.random() * 20);
+    let curY = 28;
+    const baseZ = -(48 + Math.random() * 42);
+
+    const pos = this.lightningPositions;
+    const segCount = 12;
+    for (let i = 0; i < segCount; i++) {
+      const nextX = curX + (Math.random() - 0.5) * 3.4;
+      const nextY = curY - (26.5 / segCount) * (0.85 + Math.random() * 0.3);
+      const idx = i * 6;
+      pos[idx] = curX;
+      pos[idx + 1] = curY;
+      pos[idx + 2] = baseZ;
+      pos[idx + 3] = nextX;
+      pos[idx + 4] = nextY;
+      pos[idx + 5] = baseZ;
+      curX = nextX;
+      curY = nextY;
+    }
+
+    (this.lightningLines.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+    this.lightningLines.visible = true;
+    this.lightningFlash = 1.0;
+    this.sound.playThunder();
+  }
+
+  private updateLightning(dt: number): void {
+    if (this.lightningFlash > 0) {
+      this.lightningFlash = Math.max(0, this.lightningFlash - dt * 3.1);
+      if (this.lightningLines) {
+        // Subtle natural lightning double-flicker as it decays
+        const flicker = this.lightningFlash > 0.35 && this.lightningFlash < 0.52 ? 0.35 : 1.0;
+        const op = this.lightningFlash * flicker;
+        (this.lightningLines.material as THREE.LineBasicMaterial).opacity = Math.min(1, op * 1.4);
+        this.lightningLines.visible = this.lightningFlash > 0.04;
+      }
+    } else if (this.lightningLines && this.lightningLines.visible) {
+      this.lightningLines.visible = false;
+    }
+
+    if (this.phase === 'playing' && this.stormIntensity > 0.52) {
+      this.lightningCooldown -= dt;
+      if (this.lightningCooldown <= 0) {
+        this.triggerLightningBolt();
+        this.lightningCooldown = 2.8 + Math.random() * 4.2;
+      }
+    } else {
+      this.lightningCooldown = Math.min(this.lightningCooldown, 1.8);
+    }
+  }
+
   private updateRain(dt: number, forwardSpeed: number): void {
     if (!this.rainLines || !this.rainPositions || !this.rainSpeeds) return;
 
@@ -1001,32 +1305,40 @@ export class GameEngine {
     this.rainLines.visible = visible;
     if (!visible) return;
 
+    // Light rain uses fewer, gentler drops; Thunderstorm unleashes all 320 wind-slanted streaks!
+    const activeCount = Math.max(
+      40,
+      Math.min(this.rainDropCount, Math.floor(this.rainDropCount * (0.28 + this.rainIntensity * 0.72))),
+    );
+    this.rainLines.geometry.setDrawRange(0, activeCount * 2);
+
     const mat = this.rainLines.material as THREE.LineBasicMaterial;
-    mat.opacity = this.rainIntensity * 0.58;
+    mat.opacity = THREE.MathUtils.lerp(0.28, 0.68, this.rainIntensity);
 
     const pos = this.rainPositions;
     const speeds = this.rainSpeeds;
-    const count = this.rainDropCount;
-    const windX = -3.8 * dt;
+    const speedScale = 0.78 + this.stormIntensity * 0.45;
+    const slantX = 0.07 + this.stormIntensity * 0.24;
+    const windX = -(1.5 + this.stormIntensity * 5.2) * dt;
     const dz = forwardSpeed * 0.55 * dt;
 
-    for (let i = 0; i < count; i++) {
+    for (let i = 0; i < activeCount; i++) {
       const idx = i * 6;
       let x = pos[idx] + windX;
-      let y = pos[idx + 1] - speeds[i] * dt;
+      let y = pos[idx + 1] - speeds[i] * speedScale * dt;
       let z = pos[idx + 2] + dz;
 
       if (y < -0.2 || z > 8.5) {
-        x = this.playerX + (Math.random() - 0.5) * 18;
+        x = this.playerX + (Math.random() - 0.5) * 26;
         y = 11.5 + Math.random() * 4.5;
-        z = 7 - Math.random() * 48;
+        z = 7 - Math.random() * 52;
       }
 
-      const len = 0.78 + (speeds[i] - 22) * 0.04;
+      const len = (0.55 + this.stormIntensity * 0.48) + (speeds[i] - 19) * 0.03;
       pos[idx] = x;
       pos[idx + 1] = y;
       pos[idx + 2] = z;
-      pos[idx + 3] = x - 0.14;
+      pos[idx + 3] = x - slantX;
       pos[idx + 4] = y - len;
       pos[idx + 5] = z + 0.08;
     }
@@ -1255,7 +1567,8 @@ export class GameEngine {
     this.textures.roadTexture.offset.y += stepDist * 0.08;
     this.textures.sideGroundTexture.offset.y += stepDist * 0.114;
 
-    // Smooth biome transition & rainstorm progression
+    // Smooth biome, time-of-day (day/sunset/night), alternating rain & lightning progression
+    this.updateLightning(dt);
     this.applyBiomeVisuals(this.distance, dt);
     this.updateRain(dt, effectiveSpeed);
 
@@ -1349,7 +1662,7 @@ export class GameEngine {
       dt,
     });
 
-    // 4. Spawn & advance scenery props
+    // 4. Spawn & advance roadside + wide desktop backdrop scenery props
     this.distUntilNextScenery -= stepDist;
     if (this.distUntilNextScenery <= 0) {
       this.spawnSceneryPairAt(-112, this.activeSpawnBiome);
@@ -1364,6 +1677,23 @@ export class GameEngine {
       if (s.z > 16) {
         this.scene.remove(s.group);
         this.scenery.splice(i, 1);
+      }
+    }
+
+    this.distUntilNextBackdrop -= stepDist;
+    if (this.distUntilNextBackdrop <= 0) {
+      this.spawnBackdropPairAt(-114, this.activeSpawnBiome);
+      this.distUntilNextBackdrop = 9.4;
+    }
+
+    for (let i = this.backdropScenery.length - 1; i >= 0; i--) {
+      const b = this.backdropScenery[i];
+      b.z += stepDist;
+      b.group.position.z = b.z;
+      this.applyCurveToObject(b.group, b.baseX, b.z);
+      if (b.z > 20) {
+        this.scene.remove(b.group);
+        this.backdropScenery.splice(i, 1);
       }
     }
 
@@ -1639,7 +1969,8 @@ export class GameEngine {
       veggiesCollected: this.veggiesCollected,
       easterEggsDone: this.easterEggsDone,
       isBoosted: this.boostTimer > 0,
-      isRaining: this.rainIntensity > 0.35,
+      weather: this.currentWeather,
+      timeOfDay: this.currentTimeOfDay,
     };
     this.callbacks.onHudUpdate(snapshot);
   }

@@ -3,13 +3,16 @@ import {
   ArrowDown,
   ArrowLeftRight,
   ArrowUp,
+  CloudLightning,
   CloudRain,
   HelpCircle,
   Home,
+  Moon,
   Music,
   Play,
   RotateCcw,
   School,
+  Sunset,
   Trees,
   Trophy,
   Volume2,
@@ -31,7 +34,8 @@ const INITIAL_HUD: HudSnapshot = {
   veggiesCollected: 0,
   easterEggsDone: 0,
   isBoosted: false,
-  isRaining: false,
+  weather: 'clear',
+  timeOfDay: 'day',
 };
 
 const SWIPE_THRESHOLD_PX = 28;
@@ -386,8 +390,17 @@ export default function App() {
               <span className="text-xs sm:text-sm font-semibold text-stone-100 whitespace-nowrap">
                 {hud.biomeLabel}
               </span>
-              {hud.isRaining && (
-                <CloudRain className="w-4 h-4 text-sky-300 shrink-0" aria-label="Chovendo" />
+              {hud.timeOfDay === 'sunset' && (
+                <Sunset className="w-4 h-4 text-orange-300 shrink-0" aria-label="Pôr do sol" />
+              )}
+              {hud.timeOfDay === 'night' && (
+                <Moon className="w-4 h-4 text-indigo-300 shrink-0" aria-label="Noite" />
+              )}
+              {hud.weather === 'light_rain' && (
+                <CloudRain className="w-4 h-4 text-sky-300 shrink-0" aria-label="Chuva fraca" />
+              )}
+              {hud.weather === 'storm' && (
+                <CloudLightning className="w-4 h-4 text-amber-300 shrink-0" aria-label="Tempestade com raios" />
               )}
             </div>
 

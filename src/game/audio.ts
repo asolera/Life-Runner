@@ -161,8 +161,51 @@ export class SoundEffects {
 
   private updateRainAudioGain(): void {
     if (!this.ctx || !this.rainGain) return;
-    const target = this.sfxMuted || this.isPausedByTab ? 0 : this.targetRainLevel * 0.095;
-    this.rainGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.25);
+    const target = this.sfxMuted || this.isPausedByTab ? 0 : this.targetRainLevel * 0.115;
+    this.rainGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.28);
+  }
+
+  public playThunder(): void {
+    if (this.sfxMuted || this.isPausedByTab) return;
+    this.unlock(false);
+    if (!this.ctx || this.ctx.state !== 'running') return;
+
+    const now = this.ctx.currentTime;
+    const duration = 1.65;
+    const sampleRate = this.ctx.sampleRate;
+    const length = Math.floor(sampleRate * duration);
+    const buffer = this.ctx.createBuffer(1, length, sampleRate);
+    const data = buffer.getChannelData(0);
+
+    // Deep rolling thunder noise with subtle double-rumble modulation
+    let last = 0;
+    for (let i = 0; i < length; i++) {
+      const t = i / length;
+      const white = Math.random() * 2 - 1;
+      last = (last + 0.04 * white) / 1.04;
+      const rumbleMod = 0.72 + 0.28 * Math.sin(t * 22);
+      const env = Math.pow(1 - t, 1.85);
+      data[i] = last * 3.8 * rumbleMod * env;
+    }
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = buffer;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(240, now);
+    filter.frequency.exponentialRampToValueAtTime(72, now + duration);
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.28, now + 0.06);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.ctx.destination);
+    src.start(now);
+    src.stop(now + duration + 0.05);
   }
 
   public isMusicEnabled(): boolean {

@@ -93,3 +93,92 @@ export function evaluateBiomeAtDistance(distance: number): BiomeBlendState {
   const displayBiome = blendAlpha >= 0.5 ? nextBiome : currentBiome;
   return { currentBiome, nextBiome, blendAlpha, displayBiome };
 }
+
+export interface WeatherTargetState {
+  state: 'clear' | 'light_rain' | 'storm';
+  /** 0 = dry, ~0.46 = light rain, 1.0 = heavy thunderstorm */
+  rainTarget: number;
+  /** 0..1 storm severity (controls lightning frequency, wind slant, and darker clouds) */
+  stormTarget: number;
+}
+
+/**
+ * Weather begins after exiting the first forest (school -> forest -> home),
+ * then alternates naturally between light rain, thunderstorm with lightning, and clear skies!
+ */
+export function evaluateWeatherAtDistance(distance: number): WeatherTargetState {
+  const firstRainStart = BIOME_LENGTH * 2 - BIOME_BLEND_WINDOW * 0.5;
+  if (distance < firstRainStart) {
+    return { state: 'clear', rainTarget: 0, stormTarget: 0 };
+  }
+
+  const cycleLen = 470;
+  const local = (distance - firstRainStart) % cycleLen;
+
+  if (local < 92) {
+    return { state: 'light_rain', rainTarget: 0.46, stormTarget: 0 };
+  }
+  if (local < 192) {
+    return { state: 'storm', rainTarget: 1.0, stormTarget: 1.0 };
+  }
+  if (local < 325) {
+    return { state: 'clear', rainTarget: 0, stormTarget: 0 };
+  }
+  if (local < 400) {
+    return { state: 'light_rain', rainTarget: 0.46, stormTarget: 0 };
+  }
+  return { state: 'clear', rainTarget: 0, stormTarget: 0 };
+}
+
+export interface TimeOfDayBlend {
+  phase: 'day' | 'sunset' | 'night';
+  /** 0..1 sunset golden-hour weight */
+  sunsetWeight: number;
+  /** 0..1 nighttime weight */
+  nightWeight: number;
+}
+
+/**
+ * Smooth continuous Day -> Sunset -> Night -> Dawn/Day progression across the run.
+ */
+export function evaluateTimeOfDay(distance: number): TimeOfDayBlend {
+  const cycleLen = 540;
+  const local = ((distance % cycleLen) + cycleLen) % cycleLen;
+
+  let sunsetWeight = 0;
+  let nightWeight = 0;
+
+  if (local < 150) {
+    // Bright day
+    sunsetWeight = 0;
+    nightWeight = 0;
+  } else if (local < 210) {
+    // Day -> Sunset
+    sunsetWeight = THREE.MathUtils.smoothstep((local - 150) / 60, 0, 1);
+  } else if (local < 295) {
+    // Warm Sunset
+    sunsetWeight = 1;
+  } else if (local < 355) {
+    // Sunset -> Night
+    const t = THREE.MathUtils.smoothstep((local - 295) / 60, 0, 1);
+    sunsetWeight = 1 - t;
+    nightWeight = t;
+  } else if (local < 470) {
+    // Starry Night
+    nightWeight = 1;
+  } else if (local < 508) {
+    // Night -> Sunrise glow
+    const t = THREE.MathUtils.smoothstep((local - 470) / 38, 0, 1);
+    nightWeight = 1 - t;
+    sunsetWeight = t * 0.72;
+  } else {
+    // Sunrise -> Bright Day
+    const t = THREE.MathUtils.smoothstep((local - 508) / 32, 0, 1);
+    sunsetWeight = (1 - t) * 0.72;
+  }
+
+  const phase: 'day' | 'sunset' | 'night' =
+    nightWeight >= 0.5 ? 'night' : sunsetWeight >= 0.45 ? 'sunset' : 'day';
+
+  return { phase, sunsetWeight, nightWeight };
+}

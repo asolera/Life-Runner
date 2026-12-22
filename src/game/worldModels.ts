@@ -15,6 +15,10 @@ export interface WorldMaterialLibrary {
   pitRim: THREE.MeshStandardMaterial;
   brickWall: THREE.MeshStandardMaterial;
   creamPlaster: THREE.MeshStandardMaterial;
+  buildingSoftBlue: THREE.MeshStandardMaterial;
+  buildingTerracotta: THREE.MeshStandardMaterial;
+  awningRed: THREE.MeshStandardMaterial;
+  hillGrass: THREE.MeshStandardMaterial;
   roofTile: THREE.MeshStandardMaterial;
   roofSlate: THREE.MeshStandardMaterial;
   darkMetal: THREE.MeshStandardMaterial;
@@ -74,6 +78,10 @@ export function createWorldMaterials(): WorldMaterialLibrary {
     pitRim: reg(new THREE.MeshStandardMaterial({ color: 0x3b332d, roughness: 0.95 })),
     brickWall: reg(new THREE.MeshStandardMaterial({ color: 0xb65d44, roughness: 0.86 })),
     creamPlaster: reg(new THREE.MeshStandardMaterial({ color: 0xebe0ce, roughness: 0.84 })),
+    buildingSoftBlue: reg(new THREE.MeshStandardMaterial({ color: 0x9fb5c9, roughness: 0.86 })),
+    buildingTerracotta: reg(new THREE.MeshStandardMaterial({ color: 0xd99c72, roughness: 0.85 })),
+    awningRed: reg(new THREE.MeshStandardMaterial({ color: 0xc94a4a, roughness: 0.72 })),
+    hillGrass: reg(new THREE.MeshStandardMaterial({ color: 0x3f7d41, roughness: 0.92 })),
     roofTile: reg(new THREE.MeshStandardMaterial({ color: 0xb54b35, roughness: 0.72 })),
     roofSlate: reg(new THREE.MeshStandardMaterial({ color: 0x4c5868, roughness: 0.7 })),
     darkMetal: reg(new THREE.MeshStandardMaterial({ color: 0x2d343b, roughness: 0.4, metalness: 0.65 })),
@@ -1026,7 +1034,7 @@ export function buildSceneryProp(biome: BiomeId, side: -1 | 1, mats: WorldMateri
       topRail.position.set(0, 2.34, 0);
       group.add(topRail);
     } else if (r < 0.58) {
-      // Street lamp post + sidewalk planter tree
+      // Street lamp post + cozy sidewalk wooden park bench & planter bush
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.12, 4.4, 8), mats.darkMetal);
       pole.position.set(0, 2.2, 0);
       pole.castShadow = true;
@@ -1039,8 +1047,24 @@ export function buildSceneryProp(biome: BiomeId, side: -1 | 1, mats: WorldMateri
       const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8), mats.lampGlow);
       lamp.position.set(-side * 1.0, 4.18, 0);
       group.add(lamp);
+
+      // Wooden sidewalk bench next to the lamppost
+      const seat = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.1, 1.85), mats.woodFence);
+      seat.position.set(side * 0.48, 0.48, 1.55);
+      seat.castShadow = true;
+      group.add(seat);
+
+      const backrest = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.42, 1.85), mats.woodFence);
+      backrest.position.set(side * 0.72, 0.72, 1.55);
+      group.add(backrest);
+
+      [-0.72, 0.72].forEach((bz) => {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.45, 0.1), mats.darkMetal);
+        leg.position.set(side * 0.48, 0.225, 1.55 + bz);
+        group.add(leg);
+      });
     } else if (r < 0.82) {
-      // Sidewalk planter street tree
+      // Sidewalk planter street tree + flowering shrub
       const planter = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.42, 1.4), mats.creamPlaster);
       planter.position.y = 0.21;
       planter.receiveShadow = true;
@@ -1059,6 +1083,10 @@ export function buildSceneryProp(biome: BiomeId, side: -1 | 1, mats: WorldMateri
       const crown2 = new THREE.Mesh(new THREE.DodecahedronGeometry(0.78, 0), mats.foliageDeep);
       crown2.position.set(side * 0.45, 2.55, 0.35);
       group.add(crown2);
+
+      const shrub = new THREE.Mesh(new THREE.DodecahedronGeometry(0.58, 0), mats.foliageDeep);
+      shrub.position.set(side * 0.2, 0.42, -1.65);
+      group.add(shrub);
     } else {
       // School classroom wing facade set back behind the wall
       const building = new THREE.Mesh(new THREE.BoxGeometry(4.6, 4.8, 6.2), mats.creamPlaster);
@@ -1222,6 +1250,263 @@ export function buildSceneryProp(biome: BiomeId, side: -1 | 1, mats: WorldMateri
       box.position.set(side * 0.35, 1.12, 1.2);
       box.castShadow = true;
       group.add(box);
+
+      // Cozy flower bush beside the lantern
+      const bush = new THREE.Mesh(new THREE.DodecahedronGeometry(0.62, 0), mats.foliageBright);
+      bush.position.set(side * 0.42, 0.45, -1.35);
+      group.add(bush);
+    }
+  }
+
+  return group;
+}
+
+/**
+ * Outer widescreen backdrop scenery layer (spawned at x = ±12..24) so desktop monitors
+ * show lush layered neighborhoods, city/school skylines, rolling forest hills, and pine groves
+ * rather than empty ground beyond the roadside!
+ */
+export function buildBackdropSceneryProp(
+  biome: BiomeId,
+  side: -1 | 1,
+  mats: WorldMaterialLibrary,
+): THREE.Group {
+  const group = new THREE.Group();
+  const r = Math.random();
+
+  if (biome === 'school') {
+    if (r < 0.42) {
+      // Multi-story urban school / neighborhood apartment block with glowing windows
+      const h = 6.2 + Math.random() * 4.5;
+      const w = 5.4 + Math.random() * 2.2;
+      const d = 6.0 + Math.random() * 2.4;
+      const wallMat =
+        Math.random() < 0.36
+          ? mats.creamPlaster
+          : Math.random() < 0.5
+            ? mats.buildingSoftBlue
+            : mats.buildingTerracotta;
+
+      const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), wallMat);
+      body.position.set(0, h * 0.5, 0);
+      group.add(body);
+
+      const roofTrim = new THREE.Mesh(new THREE.BoxGeometry(w + 0.35, 0.42, d + 0.35), mats.roofSlate);
+      roofTrim.position.set(0, h + 0.2, 0);
+      group.add(roofTrim);
+
+      // Warm lit windows facing the road
+      const faceX = -side * (w * 0.5 + 0.05);
+      const floors = Math.floor(h / 2.2);
+      for (let f = 0; f < floors; f++) {
+        for (const wz of [-1.6, 0, 1.6]) {
+          const win = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.95, 0.92), mats.windowWarm);
+          win.position.set(faceX, 1.8 + f * 2.1, wz);
+          group.add(win);
+        }
+      }
+    } else if (r < 0.72) {
+      // School courtyard / urban park grove with trees & warm lamp
+      for (let i = 0; i < 3; i++) {
+        const ox = (i - 1) * 2.3;
+        const oz = (i % 2 === 0 ? -1.4 : 1.5);
+        const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.28, 2.3, 7), mats.barkDark);
+        trunk.position.set(ox, 1.15, oz);
+        group.add(trunk);
+
+        const canopy = new THREE.Mesh(
+          new THREE.DodecahedronGeometry(1.45 + (i % 2) * 0.25, 0),
+          i === 1 ? mats.foliageDeep : mats.foliageBright,
+        );
+        canopy.position.set(ox, 3.1, oz);
+        group.add(canopy);
+      }
+
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 4.2, 6), mats.darkMetal);
+      pole.position.set(-side * 1.4, 2.1, 0);
+      group.add(pole);
+
+      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.25, 8, 6), mats.lampGlow);
+      bulb.position.set(-side * 1.4, 4.3, 0);
+      group.add(bulb);
+    } else {
+      // Brick campus pavilion / neighborhood corner shop with awning
+      const body = new THREE.Mesh(new THREE.BoxGeometry(5.6, 4.2, 6.4), mats.brickWall);
+      body.position.set(0, 2.1, 0);
+      group.add(body);
+
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(6.0, 0.45, 6.8), mats.creamPlaster);
+      roof.position.set(0, 4.4, 0);
+      group.add(roof);
+
+      const awning = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.22, 4.8), mats.awningRed);
+      awning.position.set(-side * 3.1, 2.7, 0);
+      awning.rotation.z = side * 0.25;
+      group.add(awning);
+
+      for (const wz of [-1.5, 1.5]) {
+        const win = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.25, 1.4), mats.windowWarm);
+        win.position.set(-side * 2.84, 1.75, wz);
+        group.add(win);
+      }
+    }
+  } else if (biome === 'forest') {
+    if (r < 0.48) {
+      // Lush dense pine cluster + grassy forest mound
+      const mound = new THREE.Mesh(new THREE.SphereGeometry(3.8, 10, 7), mats.hillGrass);
+      mound.scale.set(1.3, 0.42, 1.4);
+      mound.position.set(0, 0.3, 0);
+      group.add(mound);
+
+      const offsets = [
+        [-1.8, -1.4, 1.15],
+        [1.4, -0.4, 1.35],
+        [-0.3, 1.9, 1.0],
+      ];
+      offsets.forEach(([ox, oz, sc], idx) => {
+        const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.22 * sc, 0.34 * sc, 2.1 * sc, 7), mats.barkDark);
+        trunk.position.set(ox, 1.05 * sc, oz);
+        group.add(trunk);
+
+        const c1 = new THREE.Mesh(
+          new THREE.ConeGeometry(1.75 * sc, 2.5 * sc, 7),
+          idx % 2 === 0 ? mats.foliageDeep : mats.foliageBright,
+        );
+        c1.position.set(ox, 2.6 * sc, oz);
+        group.add(c1);
+
+        const c2 = new THREE.Mesh(new THREE.ConeGeometry(1.25 * sc, 2.1 * sc, 7), mats.foliageBright);
+        c2.position.set(ox, 4.0 * sc, oz);
+        group.add(c2);
+      });
+    } else if (r < 0.8) {
+      // Rolling meadow hillock with broad oak trees, mossy boulders & wildflowers
+      const hill = new THREE.Mesh(new THREE.SphereGeometry(4.4, 10, 7), mats.hillGrass);
+      hill.scale.set(1.4, 0.5, 1.5);
+      hill.position.set(side * 1.2, 0.5, 0);
+      group.add(hill);
+
+      for (const [ox, oz] of [
+        [-1.2, -1.6],
+        [1.1, 1.2],
+      ]) {
+        const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.38, 2.8, 7), mats.barkLight);
+        trunk.position.set(ox, 1.8, oz);
+        group.add(trunk);
+
+        const crown = new THREE.Mesh(new THREE.DodecahedronGeometry(1.9, 0), mats.foliageBright);
+        crown.position.set(ox, 4.1, oz);
+        group.add(crown);
+      }
+
+      const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.95, 0), mats.stone);
+      rock.scale.set(1.2, 0.75, 1.0);
+      rock.position.set(-side * 2.1, 0.55, 0.6);
+      group.add(rock);
+    } else {
+      // Cozy woodland log cabin peeking between trees with warm lit window!
+      const cabin = new THREE.Mesh(new THREE.BoxGeometry(4.4, 2.8, 4.8), mats.barkLight);
+      cabin.position.set(0, 1.4, 0);
+      group.add(cabin);
+
+      const roof = new THREE.Mesh(new THREE.ConeGeometry(3.7, 2.0, 4), mats.barkDark);
+      roof.position.set(0, 3.75, 0);
+      roof.rotation.y = Math.PI / 4;
+      group.add(roof);
+
+      const win = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.9, 1.0), mats.windowWarm);
+      win.position.set(-side * 2.24, 1.5, 0.4);
+      group.add(win);
+
+      const pineTrunk = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.3, 2.0, 7), mats.barkDark);
+      pineTrunk.position.set(-side * 1.2, 1.0, -3.1);
+      group.add(pineTrunk);
+      const pineTop = new THREE.Mesh(new THREE.ConeGeometry(1.6, 3.2, 7), mats.foliageDeep);
+      pineTop.position.set(-side * 1.2, 3.1, -3.1);
+      group.add(pineTop);
+    }
+  } else {
+    // BIOME: HOME (Layered cozy neighborhood background!)
+    if (r < 0.52) {
+      // Second-row cozy residential house with pitched roof, chimney, warm windows & garden tree
+      const bodyMat = Math.random() < 0.45 ? mats.creamPlaster : Math.random() < 0.5 ? mats.buildingTerracotta : mats.buildingSoftBlue;
+      const house = new THREE.Mesh(new THREE.BoxGeometry(4.8, 3.8, 5.2), bodyMat);
+      house.position.set(0, 1.9, 0);
+      group.add(house);
+
+      const roofMat = Math.random() < 0.55 ? mats.roofTile : mats.roofSlate;
+      const roof = new THREE.Mesh(new THREE.ConeGeometry(4.0, 2.3, 4), roofMat);
+      roof.position.set(0, 4.9, 0);
+      roof.rotation.y = Math.PI / 4;
+      group.add(roof);
+
+      const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.65, 1.4, 0.65), mats.brickWall);
+      chimney.position.set(side * 1.1, 5.2, -1.0);
+      group.add(chimney);
+
+      for (const wz of [-1.1, 1.1]) {
+        const win = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.0, 1.0), mats.windowWarm);
+        win.position.set(-side * 2.44, 2.2, wz);
+        group.add(win);
+      }
+
+      // Backyard shade tree
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.28, 2.2, 7), mats.barkDark);
+      trunk.position.set(-side * 1.5, 1.1, 3.5);
+      group.add(trunk);
+      const crown = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(1.45, 0),
+        Math.random() < 0.45 ? mats.foliageAutumn : mats.foliageBright,
+      );
+      crown.position.set(-side * 1.5, 3.0, 3.5);
+      group.add(crown);
+    } else if (r < 0.8) {
+      // Neighborhood pocket park with trees, warm lantern & flowering hedges
+      const mound = new THREE.Mesh(new THREE.SphereGeometry(3.4, 10, 6), mats.hillGrass);
+      mound.scale.set(1.2, 0.3, 1.4);
+      mound.position.set(0, 0.15, 0);
+      group.add(mound);
+
+      for (let i = 0; i < 2; i++) {
+        const ox = i === 0 ? -1.1 : 1.5;
+        const oz = i === 0 ? -1.5 : 1.4;
+        const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.28, 2.4, 7), mats.barkDark);
+        trunk.position.set(ox, 1.2, oz);
+        group.add(trunk);
+        const canopy = new THREE.Mesh(
+          new THREE.DodecahedronGeometry(1.55, 0),
+          i === 0 ? mats.foliageAutumn : mats.foliageBright,
+        );
+        canopy.position.set(ox, 3.2, oz);
+        group.add(canopy);
+      }
+
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.1, 3.8, 6), mats.darkMetal);
+      pole.position.set(-side * 1.6, 1.9, 0.2);
+      group.add(pole);
+      const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.16, 0.42, 6), mats.lampGlow);
+      lamp.position.set(-side * 1.6, 3.92, 0.2);
+      group.add(lamp);
+    } else {
+      // Cozy neighborhood corner cafe/bakery with red awning & glowing windows
+      const shop = new THREE.Mesh(new THREE.BoxGeometry(5.0, 4.0, 5.6), mats.creamPlaster);
+      shop.position.set(0, 2.0, 0);
+      group.add(shop);
+
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(5.4, 0.5, 6.0), mats.roofTile);
+      roof.position.set(0, 4.2, 0);
+      group.add(roof);
+
+      const awning = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.2, 4.4), mats.awningRed);
+      awning.position.set(-side * 2.85, 2.45, 0);
+      awning.rotation.z = side * 0.26;
+      group.add(awning);
+
+      for (const wz of [-1.2, 1.2]) {
+        const win = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.15, 1.35), mats.windowWarm);
+        win.position.set(-side * 2.54, 1.55, wz);
+        group.add(win);
+      }
     }
   }
 
