@@ -8,6 +8,10 @@
   Um jogo 3D <em>endless runner</em> vertical (mobile-first) feito em <strong>Three.js</strong>, <strong>React</strong> e <strong>TypeScript</strong> em homenagem à coelha <strong>Life</strong>.
 </p>
 
+<p align="center">
+  <a href="https://asolera.github.io/Life-Runner/"><strong>Jogar Life Runner Agora →</strong></a>
+</p>
+
 ---
 
 ## Sobre o Jogo
@@ -99,5 +103,5 @@ Este projeto já está configurado com `base: './'` no `vite.config.ts` e workfl
 1. Crie um repositório no GitHub e envie este projeto para a branch **`main`**.
 2. No repositório do GitHub, acesse **Settings → Pages**.
 3. Em **Build and deployment → Source**, selecione **GitHub Actions**.
-4. A cada novo push na branch `main` (ou executando manualmente na aba **Actions**), o jogo será compilado e publicado automaticamente em:
-   `https://<seu-usuario>.github.io/<nome-do-repositorio>/`
+4. A cada novo push na branch `main` (ou executando manualmente na aba **Actions**), o jogo é compilado e publicado automaticamente em:
+   [https://asolera.github.io/Life-Runner/](https://asolera.github.io/Life-Runner/)
