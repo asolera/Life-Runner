@@ -1,0 +1,1521 @@
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { SoundEffects } from './audio';
+import { BIOMES, evaluateBiomeAtDistance } from './biomes';
+import { animatePlayer, createPlayerModel, type PlayerRig } from './playerModel';
+import { createProceduralTextures, type ProceduralTextureSet } from './textures';
+import type {
+  BiomeId,
+  CollectibleKind,
+  EasterEggKind,
+  GameCallbacks,
+  GamePhase,
+  HudSnapshot,
+  ObstacleKind,
+} from './types';
+import {
+  buildBoostPad,
+  buildCollectible,
+  buildObstacle,
+  buildSceneryProp,
+  buildSchoolGateArch,
+  createWorldMaterials,
+  type BoostPadEntity,
+  type CollectibleEntity,
+  type ObstacleEntity,
+  type WorldMaterialLibrary,
+} from './worldModels';
+
+const HIGH_SCORE_STORAGE_KEY = 'coelha_runner_highscore_v1';
+
+const LANE_WIDTH = 2.4;
+const START_SPEED = 14.0;
+const MAX_SPEED = 29.0;
+const SPEED_ACCEL = 0.24; // units/sec^2 gradual acceleration up to playable cap
+
+const JUMP_VELOCITY = 14.2;
+const GRAVITY = 36.5;
+const SLIDE_DURATION = 0.62;
+const EASTER_EGG_DURATION = 0.56;
+const BOOST_DURATION = 3.6;
+const BOOST_SPEED_ADD = 10.5;
+
+interface ParticleSlot {
+  mesh: THREE.Mesh;
+  vel: THREE.Vector3;
+  life: number;
+  maxLife: number;
+  active: boolean;
+  gravity: number;
+}
+
+interface SceneryItem {
+  group: THREE.Group;
+  baseX: number;
+  z: number;
+}
+
+interface BendableTrackMesh {
+  mesh: THREE.Mesh;
+  baseX: Float32Array;
+  worldZ: Float32Array;
+}
+
+// Reusable math objects (zero GC allocations inside render loop)
+const _projVec = new THREE.Vector3();
+const _tmpColor = new THREE.Color();
+
+function detectSoftwareWebGL(): boolean {
+  try {
+    const gl = document.createElement('canvas').getContext('webgl2');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param));
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return true;
+  }
+}
+
+function loadSavedHighScore(): number {
+  try {
+    const raw = window.localStorage.getItem(HIGH_SCORE_STORAGE_KEY);
+    const parsed = raw ? parseInt(raw, 10) : 0;
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function saveHighScore(score: number): void {
+  try {
+    window.localStorage.setItem(HIGH_SCORE_STORAGE_KEY, String(Math.floor(score)));
+  } catch {
+    // Ignore storage quota / privacy mode errors gracefully
+  }
+}
+
+export class GameEngine {
+  private container: HTMLElement;
+  private callbacks: GameCallbacks;
+  private isSoftwareGl: boolean;
+
+  private renderer: THREE.WebGLRenderer;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private fog: THREE.Fog;
+  private envRenderTarget: THREE.WebGLRenderTarget | null = null;
+
+  private hemiLight: THREE.HemisphereLight;
+  private sunLight: THREE.DirectionalLight;
+  private textures: ProceduralTextureSet;
+  private materials: WorldMaterialLibrary;
+  private sound: SoundEffects;
+
+  private roadMaterial: THREE.MeshStandardMaterial;
+  private curbMaterial: THREE.MeshStandardMaterial;
+  private sideGroundMaterial: THREE.MeshStandardMaterial;
+  private bendableTrackMeshes: BendableTrackMesh[] = [];
+
+  private player: PlayerRig;
+  private obstacles: ObstacleEntity[] = [];
+  private collectibles: CollectibleEntity[] = [];
+  private boostPads: BoostPadEntity[] = [];
+  private scenery: SceneryItem[] = [];
+  private particles: ParticleSlot[] = [];
+
+  // Game state
+  private phase: GamePhase = 'menu';
+  private paused = false;
+  private score = 0;
+  private distanceScoreAccum = 0;
+  private highScore = loadSavedHighScore();
+  private isNewRecord = false;
+  private veggiesCollected = 0;
+  private easterEggsDone = 0;
+
+  private runTime = 0;
+  private distance = 0;
+  private speed = START_SPEED;
+  private boostTimer = 0;
+  private boostSpeedBonus = 0;
+  private wavesSinceLastBoost = 2;
+
+  // Dynamic progressive track curve state (less frequent at start, increasing over time)
+  private curveAmount = 0;
+  private targetCurve = 0;
+  private lastAppliedCurve = 0;
+  private curvePhase: 'straight' | 'curving' = 'straight';
+  private curvePhaseTimer = 7.5;
+  private lastCurveSign = 1;
+
+  private currentBiome: BiomeId = 'school';
+  private activeSpawnBiome: BiomeId = 'school';
+
+  // Player physics & motion
+  private targetLane = 0; // -1, 0, 1
+  private playerX = 0;
+  private prevPlayerX = 0;
+  private playerY = 0;
+  private velocityY = 0;
+  private isGrounded = true;
+  private isSliding = false;
+  private slideTimer = 0;
+  private fastFallQueuedSlide = false;
+  private jumpBufferTimer = 0;
+  private fallingIntoHole = false;
+
+  private runCycle = 0;
+  private idleTime = 0;
+  private dustTimer = 0;
+
+  // Easter egg state (strictly visual & additive — never locks physics!)
+  private easterEggKind: EasterEggKind | null = null;
+  private easterEggTime = 0;
+  private easterEggCooldown = 0;
+
+  // Spawner pacing
+  private distUntilNextWave = 26;
+  private distUntilNextScenery = 0;
+  private nextFeedbackId = 1;
+
+  // Camera polish & screen shake
+  private camShakeTimer = 0;
+  private camShakeIntensity = 0;
+
+  // Loop & lifecycle
+  private frameId = 0;
+  private lastTimestamp = 0;
+  private disposed = false;
+  private lastHudPushTime = 0;
+
+  private boundResize: () => void;
+  private boundContextLost: (e: Event) => void;
+  private boundContextRestored: () => void;
+
+  constructor(container: HTMLElement, callbacks: GameCallbacks) {
+    this.container = container;
+    this.callbacks = callbacks;
+    this.isSoftwareGl = detectSoftwareWebGL();
+    this.sound = new SoundEffects();
+
+    // 1. Renderer setup with modern color pipeline & software-WebGL guard
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.domElement.style.display = 'block';
+    this.renderer.domElement.style.width = '100%';
+    this.renderer.domElement.style.height = '100%';
+    this.container.appendChild(this.renderer.domElement);
+
+    // 2. Scene, horizon-matched fog & procedural RoomEnvironment IBL
+    const schoolPalette = BIOMES.school;
+    this.scene = new THREE.Scene();
+    this.scene.background = schoolPalette.skyColor.clone();
+    this.fog = new THREE.Fog(schoolPalette.fogColor.getHex(), 40, 114);
+    this.scene.fog = this.fog;
+
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const roomEnv = new RoomEnvironment();
+    this.envRenderTarget = pmrem.fromScene(roomEnv, 0.04);
+    this.scene.environment = this.envRenderTarget.texture;
+    roomEnv.dispose();
+    pmrem.dispose();
+
+    // 3. Camera (mobile-vertical friendly perspective framing all 3 lanes clearly)
+    this.camera = new THREE.PerspectiveCamera(58, 1, 0.1, 160);
+    this.camera.position.set(0, 4.15, 7.2);
+    this.camera.lookAt(0, 1.15, -6);
+
+    // 4. Balanced 3-point outdoor lighting (Warm Directional Sun + Cool/Biome Hemisphere Fill)
+    this.hemiLight = new THREE.HemisphereLight(
+      schoolPalette.hemiSkyColor.getHex(),
+      schoolPalette.hemiGroundColor.getHex(),
+      0.95,
+    );
+    this.hemiLight.position.set(0, 40, 0);
+    this.scene.add(this.hemiLight);
+
+    this.sunLight = new THREE.DirectionalLight(schoolPalette.sunColor.getHex(), 1.65);
+    this.sunLight.position.set(12, 22, 14);
+    this.sunLight.castShadow = !this.isSoftwareGl;
+    this.sunLight.shadow.mapSize.width = 1024;
+    this.sunLight.shadow.mapSize.height = 1024;
+    this.sunLight.shadow.camera.near = 2;
+    this.sunLight.shadow.camera.far = 65;
+    const d = 16;
+    this.sunLight.shadow.camera.left = -d;
+    this.sunLight.shadow.camera.right = d;
+    this.sunLight.shadow.camera.top = d;
+    this.sunLight.shadow.camera.bottom = -d;
+    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.normalBias = 0.025;
+    this.scene.add(this.sunLight);
+    this.scene.add(this.sunLight.target);
+
+    // Subtle rim backlight to separate bunny silhouette against road/horizon
+    const rimLight = new THREE.DirectionalLight(0xfff1dc, 0.45);
+    rimLight.position.set(-8, 9, -18);
+    this.scene.add(rimLight);
+
+    // 5. Procedural textures & shared materials
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    this.textures = createProceduralTextures(maxAniso);
+    this.materials = createWorldMaterials();
+
+    // 6. Track & extended outdoor ground (subdivided along Z for smooth progressive 3D curves!)
+    this.sideGroundMaterial = new THREE.MeshStandardMaterial({
+      map: this.textures.sideGroundTexture,
+      color: schoolPalette.sideGroundColor.clone(),
+      roughness: 0.94,
+      metalness: 0.0,
+    });
+    const sideGround = new THREE.Mesh(
+      new THREE.PlaneGeometry(180, 175, 6, 48),
+      this.sideGroundMaterial,
+    );
+    sideGround.rotation.x = -Math.PI / 2;
+    sideGround.position.set(0, -0.04, -65);
+    sideGround.receiveShadow = true;
+    this.scene.add(sideGround);
+    this.registerBendableTrackMesh(sideGround);
+
+    this.roadMaterial = new THREE.MeshStandardMaterial({
+      map: this.textures.roadTexture,
+      color: schoolPalette.roadColor.clone(),
+      roughness: 0.88,
+      metalness: 0.02,
+    });
+    const roadMesh = new THREE.Mesh(new THREE.PlaneGeometry(7.6, 175, 4, 48), this.roadMaterial);
+    roadMesh.rotation.x = -Math.PI / 2;
+    roadMesh.position.set(0, 0, -65);
+    roadMesh.receiveShadow = true;
+    this.scene.add(roadMesh);
+    this.registerBendableTrackMesh(roadMesh);
+
+    // Raised sidewalk/grass curbs flanking the 3-lane track (each gets its own geometry so both bend cleanly)
+    this.curbMaterial = new THREE.MeshStandardMaterial({
+      color: schoolPalette.curbColor.clone(),
+      roughness: 0.86,
+    });
+    [-4.12, 4.12].forEach((cx) => {
+      const curb = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.16, 175, 1, 1, 48), this.curbMaterial);
+      curb.position.set(cx, 0.06, -65);
+      curb.receiveShadow = true;
+      this.scene.add(curb);
+      this.registerBendableTrackMesh(curb);
+    });
+
+    // 7. Player bunny rig + grounded contact shadow
+    this.player = createPlayerModel(this.textures.contactShadowTexture);
+    this.scene.add(this.player.root);
+    this.scene.add(this.player.contactShadow);
+
+    // 8. Pre-allocated particle pool (dust & sparkle bursts)
+    this.initParticlePool();
+
+    // 9. Populate initial school gate & scenic corridor so start screen looks alive immediately!
+    this.populateInitialScenery();
+
+    // 10. Handle sizing & WebGL context events
+    this.boundResize = () => this.handleResize();
+    this.boundContextLost = (e: Event) => {
+      e.preventDefault();
+      this.stopLoop();
+    };
+    this.boundContextRestored = () => {
+      if (!this.disposed) {
+        this.lastTimestamp = performance.now();
+        this.scheduleNextFrame();
+      }
+    };
+
+    window.addEventListener('resize', this.boundResize);
+    this.renderer.domElement.addEventListener('webglcontextlost', this.boundContextLost);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.boundContextRestored);
+
+    this.handleResize();
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+
+    this.pushHud(true);
+    this.lastTimestamp = performance.now();
+    this.tick(this.lastTimestamp);
+  }
+
+  // ==========================================================================
+  // PUBLIC CONTROLS & GAME LIFECYCLE API
+  // ==========================================================================
+
+  public startGame(): void {
+    this.paused = false;
+    this.sound.unlock(true);
+    this.resetWorldForRun();
+    this.phase = 'playing';
+    this.pushHud(true);
+  }
+
+  public setPaused(paused: boolean): void {
+    this.paused = paused;
+    if (!paused) {
+      this.lastTimestamp = performance.now();
+    }
+  }
+
+  public returnToMenu(): void {
+    this.paused = false;
+    this.resetWorldForRun();
+    this.phase = 'menu';
+    this.pushHud(true);
+  }
+
+  public setMuted(muted: boolean): void {
+    this.sound.setMuted(muted);
+  }
+
+  public isMuted(): boolean {
+    return this.sound.isMuted();
+  }
+
+  public setMusicEnabled(enabled: boolean): void {
+    this.sound.setMusicEnabled(enabled);
+  }
+
+  public isMusicEnabled(): boolean {
+    return this.sound.isMusicEnabled();
+  }
+
+  public getPhase(): GamePhase {
+    return this.phase;
+  }
+
+  public moveLeft(): void {
+    if (this.phase !== 'playing') return;
+    if (this.targetLane > -1) {
+      this.targetLane -= 1;
+      this.sound.playLaneShift();
+    }
+  }
+
+  public moveRight(): void {
+    if (this.phase !== 'playing') return;
+    if (this.targetLane < 1) {
+      this.targetLane += 1;
+      this.sound.playLaneShift();
+    }
+  }
+
+  public jump(): void {
+    if (this.phase !== 'playing') return;
+    if (this.isGrounded) {
+      this.executeJump();
+    } else {
+      // Short jump buffer so pressing right before landing feels snappy!
+      this.jumpBufferTimer = 0.14;
+    }
+  }
+
+  public slideOrFastFall(): void {
+    if (this.phase !== 'playing') return;
+    if (this.isGrounded) {
+      this.isSliding = true;
+      this.slideTimer = SLIDE_DURATION;
+      this.sound.playSlide();
+      this.spawnDustBurst(this.playerX, 0.15, 0.2, 5, 0xd9cbb8);
+    } else {
+      // Fast fall immediately! Never blocked by Easter Egg animation!
+      this.velocityY = Math.min(this.velocityY, -25.5);
+      this.fastFallQueuedSlide = true;
+      this.sound.playSlide();
+    }
+  }
+
+  /**
+   * Tap / Click / Spacebar action:
+   * - On ground -> Jump
+   * - Mid-air -> Trigger 50/50 Easter Egg (Binky OR Hind-Paw Shake) without affecting physics!
+   */
+  public tapOrSpaceAction(): void {
+    if (this.phase !== 'playing') return;
+    if (this.isGrounded) {
+      this.executeJump();
+    } else {
+      this.triggerEasterEgg();
+    }
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    this.stopLoop();
+    window.removeEventListener('resize', this.boundResize);
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.boundContextLost);
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.boundContextRestored);
+
+    this.clearDynamicEntities();
+    this.textures.dispose();
+    this.materials.dispose();
+    this.roadMaterial.dispose();
+    this.curbMaterial.dispose();
+    this.sideGroundMaterial.dispose();
+    this.envRenderTarget?.dispose();
+    this.sound.dispose();
+    this.renderer.dispose();
+    if (this.renderer.domElement.parentNode === this.container) {
+      this.container.removeChild(this.renderer.domElement);
+    }
+  }
+
+  // ==========================================================================
+  // INTERNAL MECHANICS
+  // ==========================================================================
+
+  private executeJump(): void {
+    this.isGrounded = false;
+    this.isSliding = false;
+    this.slideTimer = 0;
+    this.fastFallQueuedSlide = false;
+    this.jumpBufferTimer = 0;
+    this.velocityY = JUMP_VELOCITY;
+    this.easterEggKind = null;
+    this.easterEggTime = 0;
+    this.sound.playJump();
+    this.spawnDustBurst(this.playerX, 0.12, 0.1, 7, 0xe8dfd1);
+  }
+
+  private triggerEasterEgg(): void {
+    if (this.easterEggCooldown > 0 || this.fallingIntoHole) return;
+
+    // 50/50 random choice between Binky and Hind-Paw Shake
+    const kind: EasterEggKind = Math.random() < 0.5 ? 'binky' : 'hind_shake';
+    this.easterEggKind = kind;
+    this.easterEggTime = 0;
+    this.easterEggCooldown = 0.36;
+    this.easterEggsDone += 1;
+
+    this.sound.playEasterEgg();
+
+    // Subtle 3D sparkle burst around the bunny
+    this.spawnSparkleBurst(this.playerX, this.playerY + 0.72, 0, 10, 0xffb3cf);
+
+    // Emit floating CSS/SVG heart projected from bunny's live 3D position!
+    const screen = this.projectToScreenPercent(this.playerX, this.playerY + 1.15, 0);
+    this.callbacks.onFeedback({
+      id: this.nextFeedbackId++,
+      kind: 'heart',
+      xPercent: screen.x,
+      yPercent: screen.y,
+    });
+  }
+
+  private resetWorldForRun(): void {
+    this.clearDynamicEntities();
+
+    this.score = 0;
+    this.distanceScoreAccum = 0;
+    this.isNewRecord = false;
+    this.veggiesCollected = 0;
+    this.easterEggsDone = 0;
+
+    this.runTime = 0;
+    this.distance = 0;
+    this.speed = START_SPEED;
+    this.boostTimer = 0;
+    this.boostSpeedBonus = 0;
+    this.wavesSinceLastBoost = 2;
+
+    this.curveAmount = 0;
+    this.targetCurve = 0;
+    this.curvePhase = 'straight';
+    this.curvePhaseTimer = 7.5;
+    this.applyTrackCurveVertices(true);
+
+    this.currentBiome = 'school';
+    this.activeSpawnBiome = 'school';
+
+    this.targetLane = 0;
+    this.playerX = 0;
+    this.prevPlayerX = 0;
+    this.playerY = 0;
+    this.velocityY = 0;
+    this.isGrounded = true;
+    this.isSliding = false;
+    this.slideTimer = 0;
+    this.fastFallQueuedSlide = false;
+    this.jumpBufferTimer = 0;
+    this.fallingIntoHole = false;
+
+    this.runCycle = 0;
+    this.easterEggKind = null;
+    this.easterEggTime = 0;
+    this.easterEggCooldown = 0;
+
+    this.camShakeTimer = 0;
+    this.camShakeIntensity = 0;
+
+    this.distUntilNextWave = 24;
+    this.distUntilNextScenery = 0;
+
+    this.player.root.position.set(0, 0, 0);
+    this.player.bodyGroup.rotation.set(0, 0, 0);
+    this.player.bodyGroup.scale.set(1, 1, 1);
+    this.player.contactShadow.visible = true;
+
+    this.applyBiomeVisuals(0);
+    this.populateInitialScenery();
+  }
+
+  private clearDynamicEntities(): void {
+    for (const obs of this.obstacles) {
+      this.scene.remove(obs.group);
+    }
+    this.obstacles = [];
+
+    for (const col of this.collectibles) {
+      this.scene.remove(col.group);
+    }
+    this.collectibles = [];
+
+    for (const pad of this.boostPads) {
+      this.scene.remove(pad.group);
+    }
+    this.boostPads = [];
+
+    for (const item of this.scenery) {
+      this.scene.remove(item.group);
+    }
+    this.scenery = [];
+  }
+
+  private registerBendableTrackMesh(mesh: THREE.Mesh): void {
+    mesh.frustumCulled = false;
+    mesh.updateMatrixWorld(true);
+    const posAttr = mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const count = posAttr.count;
+    const baseX = new Float32Array(count);
+    const worldZ = new Float32Array(count);
+    const tmp = new THREE.Vector3();
+
+    for (let i = 0; i < count; i++) {
+      tmp.fromBufferAttribute(posAttr, i);
+      baseX[i] = tmp.x;
+      tmp.applyMatrix4(mesh.matrixWorld);
+      worldZ[i] = tmp.z;
+    }
+
+    this.bendableTrackMeshes.push({ mesh, baseX, worldZ });
+  }
+
+  private applyTrackCurveVertices(force = false): void {
+    if (!force && Math.abs(this.curveAmount - this.lastAppliedCurve) < 0.000004) {
+      return;
+    }
+    this.lastAppliedCurve = this.curveAmount;
+
+    for (const item of this.bendableTrackMeshes) {
+      const posAttr = item.mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+      const { baseX, worldZ } = item;
+      for (let i = 0; i < baseX.length; i++) {
+        const d = worldZ[i] < 0 ? -worldZ[i] : 0;
+        posAttr.setX(i, baseX[i] + this.curveAmount * d * d);
+      }
+      posAttr.needsUpdate = true;
+    }
+  }
+
+  private applyCurveToObject(group: THREE.Group, baseX: number, z: number): void {
+    const d = z < 0 ? -z : 0;
+    group.position.x = baseX + this.curveAmount * d * d;
+    group.rotation.y = -Math.atan(2 * this.curveAmount * d);
+  }
+
+  private updateCurveDirector(dt: number): void {
+    this.curvePhaseTimer -= dt;
+    if (this.curvePhaseTimer <= 0) {
+      // Progression 0 -> 1 over ~95 seconds of running: curves start rare & gentle, become frequent & sweeping!
+      const prog = THREE.MathUtils.clamp(this.runTime / 95, 0, 1);
+
+      if (this.curvePhase === 'straight') {
+        this.curvePhase = 'curving';
+        // Alternate directions with a slight chance of same-way follow-up
+        const dir = Math.random() < 0.78 ? -this.lastCurveSign : this.lastCurveSign;
+        this.lastCurveSign = dir;
+
+        const minAmp = THREE.MathUtils.lerp(0.0017, 0.0029, prog);
+        const maxAmp = THREE.MathUtils.lerp(0.0024, 0.0044, prog);
+        this.targetCurve = dir * THREE.MathUtils.randFloat(minAmp, maxAmp);
+        this.curvePhaseTimer = THREE.MathUtils.randFloat(4.6, 7.2);
+      } else {
+        this.curvePhase = 'straight';
+        this.targetCurve = 0;
+        // Shorter straight breaks as time progresses -> curves get more frequent!
+        const minStraight = THREE.MathUtils.lerp(7.5, 2.0, prog);
+        const maxStraight = THREE.MathUtils.lerp(11.5, 3.8, prog);
+        this.curvePhaseTimer = THREE.MathUtils.randFloat(minStraight, maxStraight);
+      }
+    }
+
+    this.curveAmount = THREE.MathUtils.damp(this.curveAmount, this.targetCurve, 1.35, dt);
+    this.applyTrackCurveVertices(false);
+  }
+
+  private populateInitialScenery(): void {
+    // Iconic school gate right ahead of the bunny on the opening frame!
+    const gate = buildSchoolGateArch(this.materials);
+    gate.position.set(0, 0, -14);
+    this.scene.add(gate);
+    this.scenery.push({ group: gate, baseX: 0, z: -14 });
+
+    for (let z = 6; z >= -112; z -= 7.5) {
+      this.spawnSceneryPairAt(z, 'school');
+    }
+  }
+
+  private spawnSceneryPairAt(z: number, biome: BiomeId): void {
+    ([-1, 1] as const).forEach((side) => {
+      const prop = buildSceneryProp(biome, side, this.materials);
+      const lateralOffset = 5.5 + Math.random() * 1.1;
+      const baseX = side * lateralOffset;
+      const propZ = z + (Math.random() - 0.5) * 1.4;
+      prop.position.set(baseX, 0, propZ);
+      this.applyCurveToObject(prop, baseX, propZ);
+      const scaleJitter = 0.92 + Math.random() * 0.16;
+      prop.scale.setScalar(scaleJitter);
+      this.scene.add(prop);
+      this.scenery.push({ group: prop, baseX, z: propZ });
+    });
+  }
+
+  // ==========================================================================
+  // FAIRNESS-GUARANTEED WAVE SPAWNER (Obstacles + Veggie Hierarchy)
+  // ==========================================================================
+
+  private spawnWave(): void {
+    const spawnZ = -108;
+    const biome = this.activeSpawnBiome;
+    const lanes = [-1, 0, 1];
+
+    // Always pick at least one guaranteed navigable lane!
+    const safeLane = lanes[Math.floor(Math.random() * 3)];
+    const otherLanes = lanes.filter((l) => l !== safeLane);
+
+    // Safe lane is either completely open (55%) or a clean jump/slide action obstacle (45%)
+    const safeRoll = Math.random();
+    let safeObstacleKind: ObstacleKind | null = null;
+    if (safeRoll > 0.55) {
+      if (safeRoll < 0.72) safeObstacleKind = 'low_log';
+      else if (safeRoll < 0.87) safeObstacleKind = 'high_branch';
+      else safeObstacleKind = 'hole';
+    }
+
+    if (safeObstacleKind) {
+      const obs = buildObstacle(safeObstacleKind, safeLane, biome, this.materials);
+      obs.group.position.set(safeLane * LANE_WIDTH, 0, spawnZ);
+      this.scene.add(obs.group);
+      this.obstacles.push(obs);
+
+      // High-value reward (+25!) hovering over jumpable safe obstacle, or carrot under high branch!
+      if (safeObstacleKind === 'low_log' || safeObstacleKind === 'hole') {
+        const specialKind: CollectibleKind =
+          Math.random() < 0.5 ? 'golden_broccoli' : 'shiny_strawberry';
+        this.spawnCollectible(specialKind, safeLane, 2.25, spawnZ);
+      } else if (safeObstacleKind === 'high_branch') {
+        this.spawnCollectible('carrot', safeLane, 0.52, spawnZ);
+      }
+    } else {
+      // Easy grounded lettuce line (+5 each) or carrot (+10) along the safe open lane!
+      const isCarrot = Math.random() < 0.34;
+      if (isCarrot) {
+        this.spawnCollectible('carrot', safeLane, 0.68, spawnZ - 2.6);
+        this.spawnCollectible('carrot', safeLane, 0.68, spawnZ);
+        this.spawnCollectible('carrot', safeLane, 0.68, spawnZ + 2.6);
+      } else {
+        this.spawnCollectible('lettuce', safeLane, 0.58, spawnZ - 3.0);
+        this.spawnCollectible('lettuce', safeLane, 0.58, spawnZ);
+        this.spawnCollectible('lettuce', safeLane, 0.58, spawnZ + 3.0);
+      }
+    }
+
+    // Decide how many of the remaining 2 lanes get obstacles (1 or 2, slightly more frequent as speed rises)
+    const difficulty = THREE.MathUtils.clamp((this.speed - START_SPEED) / (MAX_SPEED - START_SPEED), 0, 1);
+    const numBlockers = Math.random() < 0.45 + difficulty * 0.35 ? 2 : 1;
+    const chosenOtherLanes =
+      numBlockers === 2 ? otherLanes : [otherLanes[Math.floor(Math.random() * otherLanes.length)]];
+
+    let spawnedMovingCar = false;
+
+    for (const lane of chosenOtherLanes) {
+      const kind = this.pickBlockerKindForBiome(biome, spawnedMovingCar);
+      if (kind === 'car_moving') spawnedMovingCar = true;
+
+      const obs = buildObstacle(kind, lane, biome, this.materials);
+      obs.group.position.set(lane * LANE_WIDTH, 0, spawnZ);
+      this.scene.add(obs.group);
+      this.obstacles.push(obs);
+
+      // Risky high-reward collectible placement!
+      if ((kind === 'low_log' || kind === 'hole') && Math.random() < 0.55) {
+        const special: CollectibleKind =
+          Math.random() < 0.5 ? 'shiny_strawberry' : 'golden_broccoli';
+        this.spawnCollectible(special, lane, 2.3, spawnZ);
+      } else if ((kind === 'car_static' || kind === 'rock_stump') && Math.random() < 0.35) {
+        // Daring carrot right in front of a parked car or rock!
+        this.spawnCollectible('carrot', lane, 0.68, spawnZ + 4.4);
+      }
+    }
+
+    // If only 1 blocker spawned, optionally place a bonus risky carrot/special in the remaining open lane
+    if (numBlockers === 1 && Math.random() < 0.45) {
+      const freeLane = otherLanes.find((l) => !chosenOtherLanes.includes(l));
+      if (freeLane !== undefined) {
+        const roll = Math.random();
+        if (roll < 0.25) {
+          // Floating high jump reward in open lane!
+          const special: CollectibleKind =
+            Math.random() < 0.5 ? 'golden_broccoli' : 'shiny_strawberry';
+          this.spawnCollectible(special, freeLane, 2.3, spawnZ);
+        } else if (roll < 0.68) {
+          this.spawnCollectible('carrot', freeLane, 0.68, spawnZ);
+        } else {
+          this.spawnCollectible('lettuce', freeLane, 0.58, spawnZ);
+        }
+      }
+    }
+
+    // Randomly spawn a Speed Boost Pad in an open lane to raise the excitement & challenge!
+    this.wavesSinceLastBoost += 1;
+    const openLanesForBoost: number[] = [];
+    if (!safeObstacleKind) openLanesForBoost.push(safeLane);
+    if (numBlockers === 1) {
+      const extraFree = otherLanes.find((l) => !chosenOtherLanes.includes(l));
+      if (extraFree !== undefined) openLanesForBoost.push(extraFree);
+    }
+
+    if (
+      openLanesForBoost.length > 0 &&
+      this.wavesSinceLastBoost >= 3 &&
+      Math.random() < 0.34
+    ) {
+      const boostLane = openLanesForBoost[Math.floor(Math.random() * openLanesForBoost.length)];
+      const pad = buildBoostPad(boostLane, LANE_WIDTH, this.materials);
+      const padZ = spawnZ + 5.2;
+      pad.group.position.set(pad.baseX, 0, padZ);
+      this.applyCurveToObject(pad.group, pad.baseX, padZ);
+      this.scene.add(pad.group);
+      this.boostPads.push(pad);
+      this.wavesSinceLastBoost = 0;
+    }
+
+    // Extra spacing buffer if a moving car spawned so it can never merge with the next wave and trap the player
+    const extraCarPadding = spawnedMovingCar ? 8.5 : 0;
+    const effectiveSpeed = this.speed + this.boostSpeedBonus;
+    this.distUntilNextWave = 14.5 + effectiveSpeed * 0.42 + extraCarPadding + Math.random() * 4.5;
+  }
+
+  private pickBlockerKindForBiome(biome: BiomeId, alreadyHasMovingCar: boolean): ObstacleKind {
+    const r = Math.random();
+    if (biome === 'forest') {
+      if (r < 0.28) return 'rock_stump';
+      if (r < 0.54) return 'low_log';
+      if (r < 0.78) return 'high_branch';
+      return 'hole';
+    }
+
+    // Urban biomes: Escola & Casa include cars (parked & moving), cats, dogs, holes, barriers & rocks!
+    if (r < 0.22) return 'car_static';
+    if (r < 0.36 && !alreadyHasMovingCar) return 'car_moving';
+    if (r < 0.5) return 'cat';
+    if (r < 0.64) return 'dog';
+    if (r < 0.77) return 'high_branch';
+    if (r < 0.89) return 'hole';
+    return 'rock_stump';
+  }
+
+  private spawnCollectible(kind: CollectibleKind, lane: number, y: number, z: number): void {
+    const entity = buildCollectible(kind, lane, y, this.materials);
+    // Root sits on the track at y = 0 so its ground shadow & jump beam align with the road
+    const baseX = lane * LANE_WIDTH;
+    entity.group.position.set(baseX, 0, z);
+    this.applyCurveToObject(entity.group, baseX, z);
+    this.scene.add(entity.group);
+    this.collectibles.push(entity);
+  }
+
+  // ==========================================================================
+  // BIOME SMOOTH VISUAL TRANSITIONS
+  // ==========================================================================
+
+  private applyBiomeVisuals(distance: number): void {
+    const blend = evaluateBiomeAtDistance(distance);
+    const fromCfg = BIOMES[blend.currentBiome];
+    const toCfg = BIOMES[blend.nextBiome];
+    const t = blend.blendAlpha;
+
+    // Sky & Fog smooth interpolation
+    _tmpColor.copy(fromCfg.skyColor).lerp(toCfg.skyColor, t);
+    (this.scene.background as THREE.Color).copy(_tmpColor);
+
+    _tmpColor.copy(fromCfg.fogColor).lerp(toCfg.fogColor, t);
+    this.fog.color.copy(_tmpColor);
+
+    // Track, curbs & side ground tint
+    this.roadMaterial.color.copy(fromCfg.roadColor).lerp(toCfg.roadColor, t);
+    this.curbMaterial.color.copy(fromCfg.curbColor).lerp(toCfg.curbColor, t);
+    this.sideGroundMaterial.color.copy(fromCfg.sideGroundColor).lerp(toCfg.sideGroundColor, t);
+
+    // Lighting temperature transition
+    this.hemiLight.color.copy(fromCfg.hemiSkyColor).lerp(toCfg.hemiSkyColor, t);
+    this.hemiLight.groundColor.copy(fromCfg.hemiGroundColor).lerp(toCfg.hemiGroundColor, t);
+    this.sunLight.color.copy(fromCfg.sunColor).lerp(toCfg.sunColor, t);
+
+    // Probabilistically blend newly spawned scenery/obstacles across the transition window
+    this.activeSpawnBiome = Math.random() < t ? blend.nextBiome : blend.currentBiome;
+
+    if (this.currentBiome !== blend.displayBiome) {
+      this.currentBiome = blend.displayBiome;
+      this.pushHud(true);
+    }
+  }
+
+  // ==========================================================================
+  // PARTICLES (ZERO-GC POOL)
+  // ==========================================================================
+
+  private initParticlePool(): void {
+    const geo = new THREE.SphereGeometry(0.11, 6, 6);
+    for (let i = 0; i < 46; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.particles.push({
+        mesh,
+        vel: new THREE.Vector3(),
+        life: 0,
+        maxLife: 0.4,
+        active: false,
+        gravity: 4,
+      });
+    }
+  }
+
+  private spawnDustBurst(x: number, y: number, z: number, count: number, colorHex: number): void {
+    let spawned = 0;
+    for (const p of this.particles) {
+      if (p.active) continue;
+      p.active = true;
+      p.life = 0;
+      p.maxLife = 0.28 + Math.random() * 0.22;
+      p.gravity = 3.5;
+      p.mesh.visible = true;
+      p.mesh.position.set(
+        x + (Math.random() - 0.5) * 0.45,
+        y + Math.random() * 0.12,
+        z + (Math.random() - 0.5) * 0.35,
+      );
+      p.mesh.scale.setScalar(0.65 + Math.random() * 0.6);
+      p.vel.set(
+        (Math.random() - 0.5) * 2.2,
+        1.0 + Math.random() * 1.8,
+        1.5 + Math.random() * 2.5,
+      );
+      const mat = p.mesh.material as THREE.MeshBasicMaterial;
+      mat.color.setHex(colorHex);
+      mat.opacity = 0.65;
+
+      spawned++;
+      if (spawned >= count) break;
+    }
+  }
+
+  private spawnSparkleBurst(x: number, y: number, z: number, count: number, colorHex: number): void {
+    let spawned = 0;
+    for (const p of this.particles) {
+      if (p.active) continue;
+      p.active = true;
+      p.life = 0;
+      p.maxLife = 0.38 + Math.random() * 0.26;
+      p.gravity = 1.2;
+      p.mesh.visible = true;
+      p.mesh.position.set(x, y, z);
+      p.mesh.scale.setScalar(0.55 + Math.random() * 0.55);
+
+      const angle = Math.random() * Math.PI * 2;
+      const spd = 1.8 + Math.random() * 2.8;
+      p.vel.set(Math.cos(angle) * spd, 1.4 + Math.random() * 2.4, Math.sin(angle) * spd);
+
+      const mat = p.mesh.material as THREE.MeshBasicMaterial;
+      mat.color.setHex(colorHex);
+      mat.opacity = 0.92;
+
+      spawned++;
+      if (spawned >= count) break;
+    }
+  }
+
+  private updateParticles(dt: number): void {
+    for (const p of this.particles) {
+      if (!p.active) continue;
+      p.life += dt;
+      if (p.life >= p.maxLife) {
+        p.active = false;
+        p.mesh.visible = false;
+        continue;
+      }
+      const progress = p.life / p.maxLife;
+      p.vel.y -= p.gravity * dt;
+      p.mesh.position.x += p.vel.x * dt;
+      p.mesh.position.y += p.vel.y * dt;
+      p.mesh.position.z += p.vel.z * dt;
+      const s = (1 - progress * 0.7) * 0.9;
+      p.mesh.scale.setScalar(Math.max(0.05, s));
+      (p.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - progress) * 0.78;
+    }
+  }
+
+  // ==========================================================================
+  // MAIN SIMULATION & RENDER LOOP
+  // ==========================================================================
+
+  private triggerGameOver(fellInHole: boolean): void {
+    if (this.phase === 'gameover') return;
+    this.phase = 'gameover';
+    this.fallingIntoHole = fellInHole;
+    this.camShakeTimer = 0.38;
+    this.camShakeIntensity = 0.36;
+
+    this.sound.playGameOver();
+    this.spawnDustBurst(this.playerX, Math.max(0.2, this.playerY + 0.3), 0, 14, 0xf2e4d0);
+
+    const finalScore = Math.floor(this.score);
+    if (finalScore > this.highScore) {
+      this.highScore = finalScore;
+      this.isNewRecord = true;
+      saveHighScore(this.highScore);
+    }
+
+    this.pushHud(true);
+  }
+
+  private updateSimulation(dt: number): void {
+    if (this.paused && this.phase === 'playing') {
+      return;
+    }
+
+    this.idleTime += dt;
+    this.updateParticles(dt);
+
+    if (this.phase === 'menu') {
+      // Gentle living menu preview
+      animatePlayer(this.player, {
+        isPlaying: false,
+        isGameOver: false,
+        isGrounded: true,
+        isSliding: false,
+        runCycle: 0,
+        velocityY: 0,
+        laneBank: 0,
+        easterEggKind: null,
+        easterEggTime: 0,
+        easterEggDuration: EASTER_EGG_DURATION,
+        idleTime: this.idleTime,
+        dt,
+      });
+      this.player.contactShadow.position.set(0, 0.025, 0.05);
+      this.camera.position.x = Math.sin(this.idleTime * 0.45) * 0.35;
+      this.camera.position.y = 3.55 + Math.sin(this.idleTime * 0.7) * 0.08;
+      this.camera.position.z = 6.2;
+      this.camera.lookAt(0, 0.95, -5);
+      return;
+    }
+
+    if (this.phase === 'gameover') {
+      if (this.fallingIntoHole && this.playerY > -2.8) {
+        this.velocityY -= GRAVITY * dt;
+        this.playerY += this.velocityY * dt;
+        this.player.root.position.y = this.playerY;
+        this.player.contactShadow.visible = false;
+      }
+
+      animatePlayer(this.player, {
+        isPlaying: false,
+        isGameOver: true,
+        isGrounded: this.isGrounded,
+        isSliding: false,
+        runCycle: this.runCycle,
+        velocityY: 0,
+        laneBank: 0,
+        easterEggKind: null,
+        easterEggTime: 0,
+        easterEggDuration: EASTER_EGG_DURATION,
+        idleTime: this.idleTime,
+        dt,
+      });
+
+      this.updateCamera(dt);
+      return;
+    }
+
+    // === PLAYING STATE ===
+    this.runTime += dt;
+
+    // 1. Gradual speed acceleration + temporary Speed Boost Pad surge!
+    this.speed = Math.min(MAX_SPEED, this.speed + SPEED_ACCEL * dt);
+
+    const wasBoosted = this.boostTimer > 0;
+    if (this.boostTimer > 0) {
+      this.boostTimer = Math.max(0, this.boostTimer - dt);
+    }
+    const targetBoostBonus = this.boostTimer > 0 ? BOOST_SPEED_ADD : 0;
+    this.boostSpeedBonus = THREE.MathUtils.damp(this.boostSpeedBonus, targetBoostBonus, 4.5, dt);
+    if (wasBoosted && this.boostTimer <= 0) {
+      this.pushHud(true);
+    }
+
+    const effectiveSpeed = this.speed + this.boostSpeedBonus;
+    const stepDist = effectiveSpeed * dt;
+    this.distance += stepDist;
+
+    // Update progressive dynamic track curves
+    this.updateCurveDirector(dt);
+
+    // Smooth distance score trickle (1 pt per ~1.4m) + exact veggie points (+5/+10/+25)
+    this.distanceScoreAccum += stepDist * 0.7;
+    if (this.distanceScoreAccum >= 1) {
+      const whole = Math.floor(this.distanceScoreAccum);
+      this.score += whole;
+      this.distanceScoreAccum -= whole;
+    }
+
+    // Scroll road & side ground textures seamlessly
+    this.textures.roadTexture.offset.y += stepDist * 0.08;
+    this.textures.sideGroundTexture.offset.y += stepDist * 0.114;
+
+    // Smooth biome transition
+    this.applyBiomeVisuals(this.distance);
+
+    // 2. Player horizontal lane damping + tilt calculation
+    this.prevPlayerX = this.playerX;
+    const targetX = this.targetLane * LANE_WIDTH;
+    this.playerX = THREE.MathUtils.damp(this.playerX, targetX, 16, dt);
+    const lateralVel = dt > 0.0001 ? (this.playerX - this.prevPlayerX) / dt : 0;
+    const laneBank = THREE.MathUtils.clamp(lateralVel * 0.09, -1.1, 1.1);
+
+    // 3. Player vertical jump physics & slide timer
+    if (this.jumpBufferTimer > 0) {
+      this.jumpBufferTimer -= dt;
+    }
+    if (this.easterEggCooldown > 0) {
+      this.easterEggCooldown -= dt;
+    }
+
+    if (!this.isGrounded) {
+      this.velocityY -= GRAVITY * dt;
+      this.playerY += this.velocityY * dt;
+
+      if (this.easterEggKind) {
+        this.easterEggTime += dt;
+        if (this.easterEggTime >= EASTER_EGG_DURATION) {
+          this.easterEggKind = null;
+        }
+      }
+
+      if (this.playerY <= 0) {
+        this.playerY = 0;
+        this.velocityY = 0;
+        this.isGrounded = true;
+        this.easterEggKind = null;
+        this.easterEggTime = 0;
+        this.spawnDustBurst(this.playerX, 0.1, 0.1, 6, 0xe0d4c2);
+
+        if (this.fastFallQueuedSlide) {
+          this.fastFallQueuedSlide = false;
+          this.isSliding = true;
+          this.slideTimer = SLIDE_DURATION * 0.85;
+        } else if (this.jumpBufferTimer > 0) {
+          this.executeJump();
+        }
+      }
+    }
+
+    if (this.isSliding) {
+      this.slideTimer -= dt;
+      if (this.slideTimer <= 0) {
+        this.isSliding = false;
+      }
+    }
+
+    // Running stride cycle & subtle footstep dust (extra golden-cyan turbo sparks when boosted!)
+    this.runCycle += dt * (8.5 + effectiveSpeed * 0.42);
+    if (this.isGrounded && !this.isSliding) {
+      this.dustTimer -= dt;
+      if (this.dustTimer <= 0) {
+        if (this.boostTimer > 0) {
+          this.dustTimer = 0.09;
+          this.spawnDustBurst(this.playerX, 0.12, 0.42, 2, 0x38bdf8);
+        } else {
+          this.dustTimer = 0.22;
+          this.spawnDustBurst(this.playerX, 0.08, 0.38, 2, 0xd9cbb6);
+        }
+      }
+    }
+
+    this.player.root.position.set(this.playerX, this.playerY, 0);
+
+    // Update contact shadow (shrinks & softens as bunny jumps higher)
+    this.player.contactShadow.position.set(this.playerX, 0.025, 0.05);
+    const shadowScale = THREE.MathUtils.clamp(1 - this.playerY * 0.22, 0.35, 1);
+    this.player.contactShadow.scale.setScalar(shadowScale);
+    (this.player.contactShadow.material as THREE.MeshBasicMaterial).opacity =
+      THREE.MathUtils.clamp(0.55 - this.playerY * 0.16, 0.12, 0.55);
+
+    animatePlayer(this.player, {
+      isPlaying: true,
+      isGameOver: false,
+      isGrounded: this.isGrounded,
+      isSliding: this.isSliding,
+      runCycle: this.runCycle,
+      velocityY: this.velocityY,
+      laneBank,
+      easterEggKind: this.easterEggKind,
+      easterEggTime: this.easterEggTime,
+      easterEggDuration: EASTER_EGG_DURATION,
+      idleTime: this.idleTime,
+      dt,
+    });
+
+    // 4. Spawn & advance scenery props
+    this.distUntilNextScenery -= stepDist;
+    if (this.distUntilNextScenery <= 0) {
+      this.spawnSceneryPairAt(-112, this.activeSpawnBiome);
+      this.distUntilNextScenery = 7.4;
+    }
+
+    for (let i = this.scenery.length - 1; i >= 0; i--) {
+      const s = this.scenery[i];
+      s.z += stepDist;
+      s.group.position.z = s.z;
+      this.applyCurveToObject(s.group, s.baseX, s.z);
+      if (s.z > 16) {
+        this.scene.remove(s.group);
+        this.scenery.splice(i, 1);
+      }
+    }
+
+    // 4b. Advance & trigger Speed Boost Pads
+    for (let i = this.boostPads.length - 1; i >= 0; i--) {
+      const pad = this.boostPads[i];
+      pad.group.position.z += stepDist;
+      const bz = pad.group.position.z;
+      this.applyCurveToObject(pad.group, pad.baseX, bz);
+
+      // Animate glowing >>> chevrons pulsing forward
+      for (let c = 0; c < pad.chevrons.length; c++) {
+        const wave = Math.sin(this.idleTime * 11 - c * 1.4);
+        const s = 0.92 + Math.max(0, wave) * 0.24;
+        pad.chevrons[c].scale.set(s, 1, s);
+      }
+
+      if (
+        !pad.triggered &&
+        this.playerY <= 0.38 &&
+        Math.abs(bz) < pad.halfDepth + 0.35 &&
+        Math.abs(this.playerX - pad.baseX) < pad.halfWidth + 0.28
+      ) {
+        pad.triggered = true;
+        this.boostTimer = BOOST_DURATION;
+        this.sound.playBoost();
+        this.spawnSparkleBurst(this.playerX, 0.45, 0, 12, 0x38bdf8);
+
+        const screen = this.projectToScreenPercent(this.playerX, this.playerY + 1.15, 0);
+        this.callbacks.onFeedback({
+          id: this.nextFeedbackId++,
+          kind: 'score',
+          text: 'TURBO!',
+          color: '#38BDF8',
+          xPercent: screen.x,
+          yPercent: screen.y,
+        });
+        this.pushHud(true);
+      }
+
+      if (bz > 16) {
+        this.scene.remove(pad.group);
+        this.boostPads.splice(i, 1);
+      }
+    }
+
+    // 5. Spawn & advance obstacles + collision check
+    this.distUntilNextWave -= stepDist;
+    if (this.distUntilNextWave <= 0) {
+      this.spawnWave();
+    }
+
+    const playerBottom = this.playerY;
+    const playerTop = this.playerY + (this.isSliding ? 0.56 : 1.12);
+    const playerHalfWidth = 0.32;
+    const playerHalfDepth = 0.36;
+
+    let overHole = false;
+
+    for (let i = this.obstacles.length - 1; i >= 0; i--) {
+      const obs = this.obstacles[i];
+      obs.group.position.z += (effectiveSpeed + obs.extraSpeed) * dt;
+
+      const oz = obs.group.position.z;
+      const obsBaseX = obs.lane * LANE_WIDTH;
+      this.applyCurveToObject(obs.group, obsBaseX, oz);
+
+      // Animate pet tails subtly
+      if (obs.animatedPart) {
+        obs.animatedPart.rotation.z = Math.sin(this.idleTime * 11 + i) * 0.38;
+      }
+
+      // Collision check when near player Z = 0 (at z = 0 curve offset is 0, so logical baseX matches visuals!)
+      if (Math.abs(oz) < obs.halfDepth + playerHalfDepth) {
+        if (Math.abs(this.playerX - obsBaseX) < obs.halfWidth + playerHalfWidth) {
+          if (obs.isHole) {
+            overHole = true;
+            if (playerBottom <= 0.16) {
+              this.triggerGameOver(true);
+              return;
+            }
+          } else {
+            // Solid 3D obstacle check (jump clears low_log; slide clears high_branch!)
+            const yOverlap = playerBottom < obs.maxY - 0.05 && playerTop > obs.minY + 0.05;
+            if (yOverlap) {
+              this.triggerGameOver(false);
+              return;
+            }
+          }
+        }
+      }
+
+      if (oz > 16) {
+        this.scene.remove(obs.group);
+        this.obstacles.splice(i, 1);
+      }
+    }
+
+    this.player.contactShadow.visible = !overHole;
+
+    // 6. Advance, animate & collect veggies (+5 / +10 / +25)
+    for (let i = this.collectibles.length - 1; i >= 0; i--) {
+      const col = this.collectibles[i];
+      col.group.position.z += stepDist;
+
+      const cz = col.group.position.z;
+      const colBaseX = col.lane * LANE_WIDTH;
+      this.applyCurveToObject(col.group, colBaseX, cz);
+
+      // Gentle spin + bobbing glow (stronger bob + rising jump rings + fluttering wings for airborne items!)
+      col.spinGroup.rotation.y += dt * (col.isAirborne ? 3.2 : 2.6);
+      const bobAmp = col.isAirborne ? 0.16 : 0.09;
+      col.visualGroup.position.y =
+        col.baseY + Math.sin(this.idleTime * 4.4 + col.phaseOffset) * bobAmp;
+
+      if (col.isAirborne) {
+        const beamSpan = Math.max(0.8, col.baseY - 0.32);
+        for (let r = 0; r < col.risingRings.length; r++) {
+          const ring = col.risingRings[r];
+          const progress = ((this.idleTime * 1.15 + col.phaseOffset + r * 0.5) % 1 + 1) % 1;
+          ring.position.y = 0.08 + progress * beamSpan;
+          const ringScale = 1.18 - progress * 0.55;
+          ring.scale.setScalar(ringScale);
+        }
+        if (col.leftWing && col.rightWing) {
+          const flap = Math.sin(this.idleTime * 11 + col.phaseOffset) * 0.34;
+          col.leftWing.rotation.z = 0.25 + flap;
+          col.rightWing.rotation.z = -0.25 - flap;
+        }
+      }
+
+      const cy = col.visualGroup.position.y;
+
+      if (
+        !col.collected &&
+        Math.abs(cz) < 0.95 &&
+        Math.abs(this.playerX - colBaseX) < 0.92 &&
+        Math.abs(this.playerY + 0.58 - cy) < 1.02
+      ) {
+        col.collected = true;
+        this.score += col.points;
+        this.veggiesCollected += 1;
+        this.sound.playCollect(col.points);
+
+        const burstColor =
+          col.points >= 25 ? 0xfde047 : col.points >= 10 ? 0xff8c32 : 0x67e878;
+        this.spawnSparkleBurst(colBaseX, cy, 0, col.points >= 25 ? 10 : 6, burstColor);
+
+        const screen = this.projectToScreenPercent(colBaseX, cy + 0.35, 0);
+        this.callbacks.onFeedback({
+          id: this.nextFeedbackId++,
+          kind: 'score',
+          text: `+${col.points}`,
+          color: col.points >= 25 ? '#FDE047' : col.points >= 10 ? '#FDBA74' : '#86EFAC',
+          xPercent: screen.x,
+          yPercent: screen.y,
+        });
+
+        this.scene.remove(col.group);
+        this.collectibles.splice(i, 1);
+        this.pushHud(true);
+        continue;
+      }
+
+      if (cz > 14) {
+        this.scene.remove(col.group);
+        this.collectibles.splice(i, 1);
+      }
+    }
+
+    // 7. Smooth dynamic chase camera
+    this.updateCamera(dt);
+
+    // 8. Throttled HUD updates (~12 Hz) for smooth zero-jank score counter
+    const now = performance.now();
+    if (now - this.lastHudPushTime > 85) {
+      this.pushHud(false);
+    }
+  }
+
+  private updateCamera(dt: number): void {
+    const targetCamX = this.playerX * 0.48;
+    const targetCamY = 4.05 + this.playerY * 0.32 - (this.isSliding ? 0.35 : 0);
+    const targetCamZ = 7.35;
+
+    this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, targetCamX, 8, dt);
+    this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, targetCamY, 8, dt);
+    this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, targetCamZ, 6, dt);
+
+    // Subtle speed-based + turbo boost FOV widening (mobile portrait stays comfortably wide)
+    const aspect = this.container.clientWidth / Math.max(1, this.container.clientHeight);
+    const baseFov = aspect < 0.7 ? 66 : aspect < 1.0 ? 60 : 54;
+    const speedRatio = THREE.MathUtils.clamp((this.speed - START_SPEED) / (MAX_SPEED - START_SPEED), 0, 1);
+    const boostFov = (this.boostSpeedBonus / BOOST_SPEED_ADD) * 8.0;
+    const targetFov = baseFov + speedRatio * 6.5 + boostFov;
+    if (Math.abs(this.camera.fov - targetFov) > 0.05) {
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 5, dt);
+      this.camera.updateProjectionMatrix();
+    }
+
+    // Short punchy screen shake on Game Over
+    let shakeX = 0;
+    let shakeY = 0;
+    if (this.camShakeTimer > 0) {
+      this.camShakeTimer = Math.max(0, this.camShakeTimer - dt);
+      const decay = this.camShakeTimer / 0.38;
+      shakeX = (Math.random() - 0.5) * 2 * this.camShakeIntensity * decay;
+      shakeY = (Math.random() - 0.5) * 2 * this.camShakeIntensity * decay;
+    }
+
+    // Gently look ahead into sweeping track curves & lean camera slightly into the bend!
+    const curveLookX = this.curveAmount * 210;
+    this.camera.lookAt(
+      this.playerX * 0.3 + curveLookX + shakeX,
+      1.25 + this.playerY * 0.25 + shakeY,
+      -8.5,
+    );
+    this.camera.rotateZ(-this.curveAmount * 14);
+    this.camera.position.x += shakeX * 0.5;
+    this.camera.position.y += shakeY * 0.5;
+  }
+
+  private projectToScreenPercent(x: number, y: number, z: number): { x: number; y: number } {
+    _projVec.set(x, y, z).project(this.camera);
+    const xPct = THREE.MathUtils.clamp((_projVec.x * 0.5 + 0.5) * 100, 14, 86);
+    const yPct = THREE.MathUtils.clamp((-_projVec.y * 0.5 + 0.5) * 100, 16, 80);
+    return { x: xPct, y: yPct };
+  }
+
+  private pushHud(force: boolean): void {
+    const now = performance.now();
+    if (!force && now - this.lastHudPushTime < 80) return;
+    this.lastHudPushTime = now;
+
+    const intScore = Math.floor(this.score);
+    const snapshot: HudSnapshot = {
+      phase: this.phase,
+      score: intScore,
+      highScore: Math.max(this.highScore, intScore),
+      isNewRecord: this.isNewRecord,
+      biome: this.currentBiome,
+      biomeLabel: BIOMES[this.currentBiome].label,
+      veggiesCollected: this.veggiesCollected,
+      easterEggsDone: this.easterEggsDone,
+      isBoosted: this.boostTimer > 0,
+    };
+    this.callbacks.onHudUpdate(snapshot);
+  }
+
+  private handleResize(): void {
+    const width = Math.max(1, this.container.clientWidth);
+    const height = Math.max(1, this.container.clientHeight);
+    this.camera.aspect = width / height;
+    const baseFov = this.camera.aspect < 0.7 ? 66 : this.camera.aspect < 1.0 ? 60 : 54;
+    this.camera.fov = baseFov;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(width, height, false);
+  }
+
+  private afterDraw(cb: () => void): void {
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    if (typeof gl.fenceSync === 'function') {
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      const poll = () => {
+        if (this.disposed) return;
+        const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+        if (state === gl.UNSIGNALED) {
+          this.frameId = window.setTimeout(poll, 5);
+        } else {
+          if (sync) gl.deleteSync(sync);
+          this.frameId = window.setTimeout(cb, 80);
+        }
+      };
+      this.frameId = window.setTimeout(poll, 5);
+    } else {
+      this.frameId = window.setTimeout(cb, 80);
+    }
+  }
+
+  private scheduleNextFrame(): void {
+    if (this.disposed) return;
+    if (this.isSoftwareGl) {
+      this.afterDraw(() => this.tick(performance.now()));
+    } else {
+      this.frameId = requestAnimationFrame((ts) => this.tick(ts));
+    }
+  }
+
+  private stopLoop(): void {
+    cancelAnimationFrame(this.frameId);
+    window.clearTimeout(this.frameId);
+  }
+
+  private tick(timestamp: number): void {
+    if (this.disposed) return;
+    const rawDt = (timestamp - this.lastTimestamp) / 1000;
+    this.lastTimestamp = timestamp;
+    // Clamp delta to prevent physics tunneling when returning from background tab
+    const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+
+    this.updateSimulation(dt);
+    this.renderer.render(this.scene, this.camera);
+    this.scheduleNextFrame();
+  }
+}

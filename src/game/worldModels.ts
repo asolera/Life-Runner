@@ -1,0 +1,1207 @@
+import * as THREE from 'three';
+import type { BiomeId, CollectibleKind, ObstacleKind } from './types';
+
+// Shared reusable materials to keep draw calls & shader compilation lean on mobile GPUs
+export interface WorldMaterialLibrary {
+  barkDark: THREE.MeshStandardMaterial;
+  barkLight: THREE.MeshStandardMaterial;
+  woodFence: THREE.MeshStandardMaterial;
+  foliageDeep: THREE.MeshStandardMaterial;
+  foliageBright: THREE.MeshStandardMaterial;
+  foliageAutumn: THREE.MeshStandardMaterial;
+  stone: THREE.MeshStandardMaterial;
+  stoneDark: THREE.MeshStandardMaterial;
+  pitVoid: THREE.MeshBasicMaterial;
+  pitRim: THREE.MeshStandardMaterial;
+  brickWall: THREE.MeshStandardMaterial;
+  creamPlaster: THREE.MeshStandardMaterial;
+  roofTile: THREE.MeshStandardMaterial;
+  roofSlate: THREE.MeshStandardMaterial;
+  darkMetal: THREE.MeshStandardMaterial;
+  lampGlow: THREE.MeshStandardMaterial;
+  windowWarm: THREE.MeshStandardMaterial;
+  warningYellow: THREE.MeshStandardMaterial;
+  warningStripe: THREE.MeshStandardMaterial;
+  carGlass: THREE.MeshStandardMaterial;
+  tireRubber: THREE.MeshStandardMaterial;
+  wheelRim: THREE.MeshStandardMaterial;
+  headlight: THREE.MeshStandardMaterial;
+  taillight: THREE.MeshStandardMaterial;
+  carColors: THREE.MeshStandardMaterial[];
+  lettuceLeaf: THREE.MeshStandardMaterial;
+  lettuceCore: THREE.MeshStandardMaterial;
+  carrotOrange: THREE.MeshStandardMaterial;
+  goldBroccoli: THREE.MeshStandardMaterial;
+  strawberryRed: THREE.MeshStandardMaterial;
+  strawberrySeed: THREE.MeshStandardMaterial;
+  glowRingGreen: THREE.MeshBasicMaterial;
+  glowRingOrange: THREE.MeshBasicMaterial;
+  glowRingGold: THREE.MeshBasicMaterial;
+  airBeamGold: THREE.MeshBasicMaterial;
+  airGroundShadow: THREE.MeshBasicMaterial;
+  airWingWhite: THREE.MeshBasicMaterial;
+  boostPadBase: THREE.MeshStandardMaterial;
+  boostBorder: THREE.MeshStandardMaterial;
+  boostChevron: THREE.MeshBasicMaterial;
+  catOrange: THREE.MeshStandardMaterial;
+  catCream: THREE.MeshStandardMaterial;
+  catDark: THREE.MeshStandardMaterial;
+  dogGolden: THREE.MeshStandardMaterial;
+  dogBrown: THREE.MeshStandardMaterial;
+  collarRed: THREE.MeshStandardMaterial;
+  petEye: THREE.MeshStandardMaterial;
+  flowerColors: THREE.MeshStandardMaterial[];
+  dispose: () => void;
+}
+
+export function createWorldMaterials(): WorldMaterialLibrary {
+  const all: THREE.Material[] = [];
+  const reg = <T extends THREE.Material>(m: T): T => {
+    all.push(m);
+    return m;
+  };
+
+  const lib: WorldMaterialLibrary = {
+    barkDark: reg(new THREE.MeshStandardMaterial({ color: 0x5c3c24, roughness: 0.92 })),
+    barkLight: reg(new THREE.MeshStandardMaterial({ color: 0x8a5f3b, roughness: 0.88 })),
+    woodFence: reg(new THREE.MeshStandardMaterial({ color: 0x9c7248, roughness: 0.85 })),
+    foliageDeep: reg(new THREE.MeshStandardMaterial({ color: 0x2f6d3a, roughness: 0.82 })),
+    foliageBright: reg(new THREE.MeshStandardMaterial({ color: 0x4b9445, roughness: 0.78 })),
+    foliageAutumn: reg(new THREE.MeshStandardMaterial({ color: 0xd9843b, roughness: 0.8 })),
+    stone: reg(new THREE.MeshStandardMaterial({ color: 0x808488, roughness: 0.9 })),
+    stoneDark: reg(new THREE.MeshStandardMaterial({ color: 0x585c62, roughness: 0.92 })),
+    pitVoid: reg(new THREE.MeshBasicMaterial({ color: 0x0c0a0e })),
+    pitRim: reg(new THREE.MeshStandardMaterial({ color: 0x3b332d, roughness: 0.95 })),
+    brickWall: reg(new THREE.MeshStandardMaterial({ color: 0xb65d44, roughness: 0.86 })),
+    creamPlaster: reg(new THREE.MeshStandardMaterial({ color: 0xebe0ce, roughness: 0.84 })),
+    roofTile: reg(new THREE.MeshStandardMaterial({ color: 0xb54b35, roughness: 0.72 })),
+    roofSlate: reg(new THREE.MeshStandardMaterial({ color: 0x4c5868, roughness: 0.7 })),
+    darkMetal: reg(new THREE.MeshStandardMaterial({ color: 0x2d343b, roughness: 0.4, metalness: 0.65 })),
+    lampGlow: reg(
+      new THREE.MeshStandardMaterial({
+        color: 0xfff2c2,
+        emissive: 0xffd275,
+        emissiveIntensity: 0.7,
+        roughness: 0.2,
+      }),
+    ),
+    windowWarm: reg(
+      new THREE.MeshStandardMaterial({
+        color: 0xffdf9e,
+        emissive: 0xffb84d,
+        emissiveIntensity: 0.45,
+        roughness: 0.25,
+      }),
+    ),
+    warningYellow: reg(new THREE.MeshStandardMaterial({ color: 0xf4b938, roughness: 0.45 })),
+    warningStripe: reg(new THREE.MeshStandardMaterial({ color: 0x26262a, roughness: 0.55 })),
+    carGlass: reg(new THREE.MeshStandardMaterial({ color: 0x2b3e52, roughness: 0.14, metalness: 0.35 })),
+    tireRubber: reg(new THREE.MeshStandardMaterial({ color: 0x1e2024, roughness: 0.9 })),
+    wheelRim: reg(new THREE.MeshStandardMaterial({ color: 0xd9dde2, roughness: 0.28, metalness: 0.7 })),
+    headlight: reg(
+      new THREE.MeshStandardMaterial({
+        color: 0xfff8d6,
+        emissive: 0xffe694,
+        emissiveIntensity: 0.9,
+        roughness: 0.15,
+      }),
+    ),
+    taillight: reg(
+      new THREE.MeshStandardMaterial({
+        color: 0xe63946,
+        emissive: 0xd62828,
+        emissiveIntensity: 0.7,
+        roughness: 0.25,
+      }),
+    ),
+    carColors: [
+      reg(new THREE.MeshStandardMaterial({ color: 0xd94848, roughness: 0.32, metalness: 0.25 })),
+      reg(new THREE.MeshStandardMaterial({ color: 0x3b78c2, roughness: 0.32, metalness: 0.25 })),
+      reg(new THREE.MeshStandardMaterial({ color: 0xe8a838, roughness: 0.34, metalness: 0.22 })),
+      reg(new THREE.MeshStandardMaterial({ color: 0x3d9970, roughness: 0.34, metalness: 0.22 })),
+      reg(new THREE.MeshStandardMaterial({ color: 0xeae6df, roughness: 0.35, metalness: 0.18 })),
+    ],
+    lettuceLeaf: reg(
+      new THREE.MeshStandardMaterial({
+        color: 0x67d256,
+        emissive: 0x1a5e18,
+        emissiveIntensity: 0.22,
+        roughness: 0.52,
+      }),
+    ),
+    lettuceCore: reg(new THREE.MeshStandardMaterial({ color: 0xc2f29b, roughness: 0.6 })),
+    carrotOrange: reg(
+      new THREE.MeshStandardMaterial({
+        color: 0xff7b24,
+        emissive: 0x802d00,
+        emissiveIntensity: 0.24,
+        roughness: 0.42,
+      }),
+    ),
+    goldBroccoli: reg(
+      new THREE.MeshStandardMaterial({
+        color: 0xffd23f,
+        emissive: 0xc47e00,
+        emissiveIntensity: 0.42,
+        roughness: 0.25,
+        metalness: 0.55,
+      }),
+    ),
+    strawberryRed: reg(
+      new THREE.MeshStandardMaterial({
+        color: 0xf43f5e,
+        emissive: 0x9f1239,
+        emissiveIntensity: 0.38,
+        roughness: 0.28,
+        metalness: 0.12,
+      }),
+    ),
+    strawberrySeed: reg(new THREE.MeshStandardMaterial({ color: 0xfef08a, roughness: 0.4 })),
+    glowRingGreen: reg(
+      new THREE.MeshBasicMaterial({
+        color: 0x86efac,
+        transparent: true,
+        opacity: 0.42,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    ),
+    glowRingOrange: reg(
+      new THREE.MeshBasicMaterial({
+        color: 0xfdba74,
+        transparent: true,
+        opacity: 0.48,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    ),
+    glowRingGold: reg(
+      new THREE.MeshBasicMaterial({
+        color: 0xfde047,
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    ),
+    airBeamGold: reg(
+      new THREE.MeshBasicMaterial({
+        color: 0xfef08a,
+        transparent: true,
+        opacity: 0.24,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    ),
+    airGroundShadow: reg(
+      new THREE.MeshBasicMaterial({
+        color: 0x161210,
+        transparent: true,
+        opacity: 0.42,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    ),
+    airWingWhite: reg(
+      new THREE.MeshBasicMaterial({
+        color: 0xfffbeb,
+        transparent: true,
+        opacity: 0.9,
+        side: THREE.DoubleSide,
+      }),
+    ),
+    boostPadBase: reg(
+      new THREE.MeshStandardMaterial({
+        color: 0x10283a,
+        emissive: 0x0b4f6c,
+        emissiveIntensity: 0.55,
+        roughness: 0.35,
+        metalness: 0.25,
+      }),
+    ),
+    boostBorder: reg(
+      new THREE.MeshStandardMaterial({
+        color: 0x38bdf8,
+        emissive: 0x0284c7,
+        emissiveIntensity: 0.85,
+        roughness: 0.25,
+      }),
+    ),
+    boostChevron: reg(
+      new THREE.MeshBasicMaterial({
+        color: 0xfde047,
+        transparent: true,
+        opacity: 0.95,
+      }),
+    ),
+    catOrange: reg(new THREE.MeshStandardMaterial({ color: 0xe6843c, roughness: 0.78 })),
+    catCream: reg(new THREE.MeshStandardMaterial({ color: 0xf5e8d3, roughness: 0.8 })),
+    catDark: reg(new THREE.MeshStandardMaterial({ color: 0x2c2a30, roughness: 0.8 })),
+    dogGolden: reg(new THREE.MeshStandardMaterial({ color: 0xd9a05b, roughness: 0.82 })),
+    dogBrown: reg(new THREE.MeshStandardMaterial({ color: 0x7a4e32, roughness: 0.85 })),
+    collarRed: reg(new THREE.MeshStandardMaterial({ color: 0xd63c3c, roughness: 0.4 })),
+    petEye: reg(new THREE.MeshStandardMaterial({ color: 0x151518, roughness: 0.1, metalness: 0.2 })),
+    flowerColors: [
+      reg(new THREE.MeshStandardMaterial({ color: 0xf472b6, roughness: 0.6 })),
+      reg(new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.6 })),
+      reg(new THREE.MeshStandardMaterial({ color: 0xa78bfa, roughness: 0.6 })),
+      reg(new THREE.MeshStandardMaterial({ color: 0xfef9c3, roughness: 0.6 })),
+    ],
+    dispose: () => {
+      all.forEach((m) => m.dispose());
+    },
+  };
+
+  return lib;
+}
+
+export interface ObstacleEntity {
+  group: THREE.Group;
+  kind: ObstacleKind;
+  lane: number;
+  halfWidth: number;
+  halfDepth: number;
+  minY: number;
+  maxY: number;
+  isHole: boolean;
+  /** Extra forward speed (units/sec toward player) for moving cars */
+  extraSpeed: number;
+  /** Optional animated child (dog/cat tail, car wheels) */
+  animatedPart?: THREE.Object3D;
+}
+
+export interface CollectibleEntity {
+  /** Root placed on the track at (x, 0, z) so ground shadows & beams stay locked to the road */
+  group: THREE.Group;
+  /** Floating container raised to baseY + bobbing offset */
+  visualGroup: THREE.Group;
+  /** Spinning food mesh inside visualGroup */
+  spinGroup: THREE.Group;
+  /** Optional rising shimmer rings along the vertical jump beam for airborne food */
+  risingRings: THREE.Mesh[];
+  /** Optional cute floating wings for airborne food */
+  leftWing?: THREE.Mesh;
+  rightWing?: THREE.Mesh;
+  isAirborne: boolean;
+  kind: CollectibleKind;
+  points: number;
+  lane: number;
+  baseY: number;
+  collected: boolean;
+  phaseOffset: number;
+}
+
+export interface BoostPadEntity {
+  group: THREE.Group;
+  chevrons: THREE.Group[];
+  lane: number;
+  baseX: number;
+  halfWidth: number;
+  halfDepth: number;
+  triggered: boolean;
+}
+
+// ============================================================================
+// OBSTACLE BUILDERS (all composite 3-12 part meshes, bottom-center pivoted)
+// ============================================================================
+
+export function buildObstacle(
+  kind: ObstacleKind,
+  lane: number,
+  biome: BiomeId,
+  mats: WorldMaterialLibrary,
+): ObstacleEntity {
+  const group = new THREE.Group();
+  let halfWidth = 0.82;
+  let halfDepth = 0.55;
+  let minY = 0;
+  let maxY = 1.6;
+  let isHole = false;
+  let extraSpeed = 0;
+  let animatedPart: THREE.Object3D | undefined;
+
+  if (kind === 'low_log') {
+    // Fallen forest log with bark ends, wood cut rings, and small side branch/moss
+    const log = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.38, 2.05, 12), mats.barkDark);
+    log.rotation.z = Math.PI / 2;
+    log.position.y = 0.36;
+    log.castShadow = true;
+    log.receiveShadow = true;
+    group.add(log);
+
+    const cutRingGeo = new THREE.CylinderGeometry(0.3, 0.3, 2.08, 10);
+    const cutRing = new THREE.Mesh(cutRingGeo, mats.barkLight);
+    cutRing.rotation.z = Math.PI / 2;
+    cutRing.position.y = 0.36;
+    group.add(cutRing);
+
+    const twig = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.1, 0.45, 7), mats.barkDark);
+    twig.position.set(0.55, 0.62, 0.08);
+    twig.rotation.z = -0.5;
+    twig.castShadow = true;
+    group.add(twig);
+
+    const moss = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8), mats.foliageBright);
+    moss.scale.set(1.5, 0.45, 0.9);
+    moss.position.set(-0.38, 0.66, -0.05);
+    group.add(moss);
+
+    halfWidth = 0.9;
+    halfDepth = 0.42;
+    minY = 0;
+    maxY = 0.72; // Jumpable!
+  } else if (kind === 'high_branch') {
+    // Slide-under obstacle: leafy forest arch in forest, school/street barrier sign in urban biomes
+    const isUrban = biome !== 'forest';
+    const postMat = isUrban ? mats.darkMetal : mats.barkDark;
+
+    [-1.04, 1.04].forEach((px) => {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 2.15, 8), postMat);
+      post.position.set(px, 1.075, 0);
+      post.castShadow = true;
+      group.add(post);
+    });
+
+    if (isUrban) {
+      // Striped urban overhead street barrier (clearly slide underneath!)
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.56, 0.24), mats.warningYellow);
+      bar.position.y = 1.44;
+      bar.castShadow = true;
+      group.add(bar);
+
+      for (let i = -2; i <= 2; i++) {
+        const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.58, 0.26), mats.warningStripe);
+        stripe.position.set(i * 0.42, 1.44, 0);
+        stripe.rotation.z = 0.35;
+        group.add(stripe);
+      }
+    } else {
+      // Low overarching leafy forest branch
+      const branch = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.18, 2.25, 10), mats.barkDark);
+      branch.rotation.z = Math.PI / 2;
+      branch.position.y = 1.38;
+      branch.castShadow = true;
+      group.add(branch);
+
+      const leafPositions = [
+        [-0.65, 1.56, 0.08],
+        [0, 1.62, -0.06],
+        [0.62, 1.54, 0.06],
+        [-0.25, 1.46, 0.15],
+        [0.28, 1.48, -0.14],
+      ];
+      leafPositions.forEach(([lx, ly, lz], idx) => {
+        const puff = new THREE.Mesh(
+          new THREE.DodecahedronGeometry(0.36, 0),
+          idx % 2 === 0 ? mats.foliageDeep : mats.foliageBright,
+        );
+        puff.scale.set(1.2, 0.78, 0.9);
+        puff.position.set(lx, ly, lz);
+        puff.castShadow = true;
+        group.add(puff);
+      });
+    }
+
+    halfWidth = 0.92;
+    halfDepth = 0.38;
+    minY = 0.88; // Standing bunny (top ~1.15) hits it; sliding bunny (top ~0.58) glides safely underneath!
+    maxY = 2.15;
+  } else if (kind === 'rock_stump') {
+    if (biome === 'forest') {
+      // Thick mossy tree stump + boulder (tall enough to dodge!)
+      const stump = new THREE.Mesh(new THREE.CylinderGeometry(0.54, 0.72, 1.25, 10), mats.barkDark);
+      stump.position.y = 0.625;
+      stump.castShadow = true;
+      stump.receiveShadow = true;
+      group.add(stump);
+
+      const topWood = new THREE.Mesh(new THREE.CylinderGeometry(0.51, 0.51, 0.06, 10), mats.barkLight);
+      topWood.position.y = 1.26;
+      group.add(topWood);
+
+      const boulder = new THREE.Mesh(new THREE.DodecahedronGeometry(0.55, 0), mats.stone);
+      boulder.position.set(0.42, 0.45, 0.18);
+      boulder.scale.set(1.0, 0.9, 1.0);
+      boulder.castShadow = true;
+      group.add(boulder);
+
+      const bush = new THREE.Mesh(new THREE.DodecahedronGeometry(0.45, 0), mats.foliageBright);
+      bush.position.set(-0.36, 1.38, -0.05);
+      bush.castShadow = true;
+      group.add(bush);
+    } else {
+      // Cluster of large park boulders / concrete planter block
+      const mainRock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.84, 0), mats.stone);
+      mainRock.scale.set(1.05, 1.2, 0.92);
+      mainRock.position.set(0, 0.78, 0);
+      mainRock.castShadow = true;
+      mainRock.receiveShadow = true;
+      group.add(mainRock);
+
+      const sideRock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.48, 0), mats.stoneDark);
+      sideRock.position.set(-0.52, 0.4, 0.25);
+      sideRock.castShadow = true;
+      group.add(sideRock);
+
+      const topRock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.38, 0), mats.stoneDark);
+      topRock.position.set(0.38, 1.22, -0.1);
+      topRock.castShadow = true;
+      group.add(topRock);
+    }
+
+    halfWidth = 0.78;
+    halfDepth = 0.58;
+    minY = 0;
+    maxY = 1.85;
+  } else if (kind === 'hole') {
+    // Unmistakable recessed pit / gap on the track surface
+    const rimOuter = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.08, 2.7), mats.pitRim);
+    rimOuter.position.y = 0.02;
+    rimOuter.receiveShadow = true;
+    group.add(rimOuter);
+
+    // Deep pitch-black void center slightly above road to avoid Z-fighting
+    const voidPlane = new THREE.Mesh(new THREE.PlaneGeometry(1.72, 2.34), mats.pitVoid);
+    voidPlane.rotation.x = -Math.PI / 2;
+    voidPlane.position.y = 0.068;
+    group.add(voidPlane);
+
+    // Subtle warning pebbles / cracked edges along front & back lips
+    [-1.25, 1.25].forEach((rz) => {
+      const curbLip = new THREE.Mesh(
+        new THREE.BoxGeometry(1.98, 0.09, 0.14),
+        biome === 'forest' ? mats.barkDark : mats.warningYellow,
+      );
+      curbLip.position.set(0, 0.05, rz);
+      group.add(curbLip);
+    });
+
+    halfWidth = 0.78;
+    halfDepth = 1.1;
+    minY = -2;
+    maxY = 0.16;
+    isHole = true;
+  } else if (kind === 'car_static' || kind === 'car_moving') {
+    // Stylized composite compact car (body, cabin, windshield, 4 wheels + rims, headlights/taillights)
+    const bodyMat = mats.carColors[Math.floor(Math.random() * mats.carColors.length)];
+
+    const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.86, 0.68, 3.35), bodyMat);
+    chassis.position.y = 0.62;
+    chassis.castShadow = true;
+    chassis.receiveShadow = true;
+    group.add(chassis);
+
+    const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.58, 0.62, 1.75), bodyMat);
+    cabin.position.set(0, 1.22, -0.1);
+    cabin.castShadow = true;
+    group.add(cabin);
+
+    // Front & rear windshields (car faces +Z toward bunny)
+    const windshield = new THREE.Mesh(new THREE.BoxGeometry(1.44, 0.46, 1.82), mats.carGlass);
+    windshield.position.set(0, 1.2, -0.1);
+    group.add(windshield);
+
+    const sideWindow = new THREE.Mesh(new THREE.BoxGeometry(1.62, 0.42, 1.38), mats.carGlass);
+    sideWindow.position.set(0, 1.2, -0.1);
+    group.add(sideWindow);
+
+    // Bumpers
+    const frontBumper = new THREE.Mesh(new THREE.BoxGeometry(1.92, 0.22, 0.22), mats.darkMetal);
+    frontBumper.position.set(0, 0.36, 1.66);
+    group.add(frontBumper);
+
+    // Headlights facing player (+Z)
+    [-0.6, 0.6].forEach((hx) => {
+      const hl = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.2, 0.08), mats.headlight);
+      hl.position.set(hx, 0.66, 1.68);
+      group.add(hl);
+
+      const tl = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.18, 0.08), mats.taillight);
+      tl.position.set(hx, 0.68, -1.68);
+      group.add(tl);
+    });
+
+    // 4 wheels with shiny rims
+    const wheelGeo = new THREE.CylinderGeometry(0.34, 0.34, 0.22, 12);
+    const rimGeo = new THREE.CylinderGeometry(0.18, 0.18, 0.24, 10);
+    [
+      [-0.92, 0.34, 1.02],
+      [0.92, 0.34, 1.02],
+      [-0.92, 0.34, -1.02],
+      [0.92, 0.34, -1.02],
+    ].forEach(([wx, wy, wz]) => {
+      const wheel = new THREE.Mesh(wheelGeo, mats.tireRubber);
+      wheel.rotation.z = Math.PI / 2;
+      wheel.position.set(wx, wy, wz);
+      wheel.castShadow = true;
+      group.add(wheel);
+
+      const rim = new THREE.Mesh(rimGeo, mats.wheelRim);
+      rim.rotation.z = Math.PI / 2;
+      rim.position.set(wx, wy, wz);
+      group.add(rim);
+    });
+
+    halfWidth = 0.88;
+    halfDepth = 1.55;
+    minY = 0;
+    maxY = 1.95;
+    extraSpeed = kind === 'car_moving' ? 5.8 : 0;
+  } else if (kind === 'cat') {
+    // Distinct geometric neighborhood cat (orange tabby or tuxedo) blocking the lane
+    const isTuxedo = Math.random() < 0.45;
+    const coatMat = isTuxedo ? mats.catDark : mats.catOrange;
+    const bellyMat = mats.catCream;
+
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.56, 1.05), coatMat);
+    body.position.set(0, 0.54, 0);
+    body.castShadow = true;
+    group.add(body);
+
+    const chest = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.44, 0.22), bellyMat);
+    chest.position.set(0, 0.48, 0.46);
+    group.add(chest);
+
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.48, 0.52), coatMat);
+    head.position.set(0, 0.94, 0.38);
+    head.castShadow = true;
+    group.add(head);
+
+    // Pointed triangular cat ears
+    const earGeo = new THREE.ConeGeometry(0.13, 0.28, 4);
+    [-0.18, 0.18].forEach((ex) => {
+      const ear = new THREE.Mesh(earGeo, coatMat);
+      ear.position.set(ex, 1.28, 0.38);
+      ear.rotation.y = Math.PI / 4;
+      group.add(ear);
+
+      const eye = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.06), mats.petEye);
+      eye.position.set(ex * 0.75, 0.98, 0.64);
+      group.add(eye);
+    });
+
+    // 4 geometric legs
+    const legGeo = new THREE.BoxGeometry(0.16, 0.34, 0.18);
+    [
+      [-0.2, 0.17, 0.34],
+      [0.2, 0.17, 0.34],
+      [-0.2, 0.17, -0.34],
+      [0.2, 0.17, -0.34],
+    ].forEach(([lx, ly, lz]) => {
+      const leg = new THREE.Mesh(legGeo, isTuxedo ? bellyMat : coatMat);
+      leg.position.set(lx, ly, lz);
+      leg.castShadow = true;
+      group.add(leg);
+    });
+
+    // Upright swishing cat tail
+    const tailPivot = new THREE.Group();
+    tailPivot.position.set(0, 0.74, -0.5);
+    const tailBar = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 0.72, 8), coatMat);
+    tailBar.position.set(0, 0.34, -0.08);
+    tailBar.rotation.x = -0.22;
+    tailBar.castShadow = true;
+    tailPivot.add(tailBar);
+    group.add(tailPivot);
+    animatedPart = tailPivot;
+
+    halfWidth = 0.62;
+    halfDepth = 0.62;
+    minY = 0;
+    maxY = 1.48;
+  } else if (kind === 'dog') {
+    // Distinct geometric neighborhood dog (golden or brown coat, floppy ears, red collar, wagging tail)
+    const coatMat = Math.random() < 0.55 ? mats.dogGolden : mats.dogBrown;
+    const accentMat = coatMat === mats.dogGolden ? mats.dogBrown : mats.dogGolden;
+
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.66, 1.24), coatMat);
+    body.position.set(0, 0.68, 0);
+    body.castShadow = true;
+    group.add(body);
+
+    const collar = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.14, 0.52), mats.collarRed);
+    collar.position.set(0, 0.94, 0.44);
+    group.add(collar);
+
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.56, 0.62), coatMat);
+    head.position.set(0, 1.18, 0.52);
+    head.castShadow = true;
+    group.add(head);
+
+    const snout = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.28, 0.36), accentMat);
+    snout.position.set(0, 1.08, 0.92);
+    group.add(snout);
+
+    const nose = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.12, 0.08), mats.petEye);
+    nose.position.set(0, 1.15, 1.1);
+    group.add(nose);
+
+    // Floppy ears & eyes
+    [-0.34, 0.34].forEach((ex) => {
+      const ear = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.36, 0.26), accentMat);
+      ear.position.set(ex, 1.16, 0.46);
+      ear.rotation.z = ex > 0 ? -0.18 : 0.18;
+      group.add(ear);
+
+      const eye = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.06), mats.petEye);
+      eye.position.set(ex * 0.5, 1.26, 0.83);
+      group.add(eye);
+    });
+
+    // 4 sturdy legs
+    const legGeo = new THREE.BoxGeometry(0.2, 0.46, 0.22);
+    [
+      [-0.24, 0.23, 0.42],
+      [0.24, 0.23, 0.42],
+      [-0.24, 0.23, -0.42],
+      [0.24, 0.23, -0.42],
+    ].forEach(([lx, ly, lz]) => {
+      const leg = new THREE.Mesh(legGeo, coatMat);
+      leg.position.set(lx, ly, lz);
+      leg.castShadow = true;
+      group.add(leg);
+    });
+
+    // Wagging dog tail
+    const tailPivot = new THREE.Group();
+    tailPivot.position.set(0, 0.92, -0.62);
+    const tailMesh = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.52, 0.14), accentMat);
+    tailMesh.position.set(0, 0.24, -0.12);
+    tailMesh.rotation.x = -0.5;
+    tailPivot.add(tailMesh);
+    group.add(tailPivot);
+    animatedPart = tailPivot;
+
+    halfWidth = 0.68;
+    halfDepth = 0.72;
+    minY = 0;
+    maxY = 1.6;
+  }
+
+  return {
+    group,
+    kind,
+    lane,
+    halfWidth,
+    halfDepth,
+    minY,
+    maxY,
+    isHole,
+    extraSpeed,
+    animatedPart,
+  };
+}
+
+// ============================================================================
+// COLLECTIBLE BUILDERS (Lettuce +5, Carrot +10, Golden Broccoli / Strawberry +25)
+// ============================================================================
+
+export function buildCollectible(
+  kind: CollectibleKind,
+  lane: number,
+  baseY: number,
+  mats: WorldMaterialLibrary,
+): CollectibleEntity {
+  const group = new THREE.Group();
+  const visualGroup = new THREE.Group();
+  const spinGroup = new THREE.Group();
+  visualGroup.add(spinGroup);
+  group.add(visualGroup);
+
+  const isAirborne = baseY >= 1.25;
+  const risingRings: THREE.Mesh[] = [];
+  let leftWing: THREE.Mesh | undefined;
+  let rightWing: THREE.Mesh | undefined;
+
+  let points = 5;
+  let ringMat = mats.glowRingGreen;
+
+  if (kind === 'lettuce') {
+    points = 5;
+    ringMat = mats.glowRingGreen;
+
+    // Layered crisp lettuce head with ruffled outer leaves
+    const core = new THREE.Mesh(new THREE.SphereGeometry(0.24, 12, 10), mats.lettuceCore);
+    spinGroup.add(core);
+
+    const leafGeo = new THREE.SphereGeometry(0.22, 10, 8);
+    for (let i = 0; i < 6; i++) {
+      const angle = (i / 6) * Math.PI * 2;
+      const leaf = new THREE.Mesh(leafGeo, mats.lettuceLeaf);
+      leaf.scale.set(1.2, 0.95, 0.45);
+      leaf.position.set(Math.cos(angle) * 0.18, Math.sin(angle * 2) * 0.06, Math.sin(angle) * 0.18);
+      leaf.rotation.y = -angle;
+      leaf.rotation.x = 0.35;
+      leaf.castShadow = true;
+      spinGroup.add(leaf);
+    }
+  } else if (kind === 'carrot') {
+    points = 10;
+    ringMat = mats.glowRingOrange;
+
+    // Tapered vibrant orange carrot with leafy green top plume
+    const body = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.72, 10), mats.carrotOrange);
+    body.rotation.x = Math.PI;
+    body.rotation.z = 0.25;
+    body.castShadow = true;
+    spinGroup.add(body);
+
+    const topGroup = new THREE.Group();
+    topGroup.position.set(-0.08, 0.36, 0);
+    topGroup.rotation.z = 0.25;
+    for (let i = 0; i < 3; i++) {
+      const frond = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.28, 6), mats.foliageBright);
+      frond.position.set((i - 1) * 0.08, 0.12, i === 1 ? 0.05 : -0.03);
+      frond.rotation.z = (i - 1) * -0.35;
+      topGroup.add(frond);
+    }
+    spinGroup.add(topGroup);
+  } else if (kind === 'golden_broccoli') {
+    points = 25;
+    ringMat = mats.glowRingGold;
+
+    // Radiant golden broccoli floret cluster
+    const stalk = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.15, 0.44, 8), mats.lettuceLeaf);
+    stalk.position.y = -0.15;
+    spinGroup.add(stalk);
+
+    const crownOffsets = [
+      [0, 0.22, 0, 0.24],
+      [-0.19, 0.13, 0.09, 0.18],
+      [0.19, 0.13, 0.09, 0.18],
+      [0, 0.14, -0.17, 0.18],
+      [0.11, 0.23, -0.06, 0.16],
+    ];
+    for (const [cx, cy, cz, r] of crownOffsets) {
+      const floret = new THREE.Mesh(new THREE.DodecahedronGeometry(r, 0), mats.goldBroccoli);
+      floret.position.set(cx, cy, cz);
+      floret.castShadow = true;
+      spinGroup.add(floret);
+    }
+  } else {
+    points = 25;
+    ringMat = mats.glowRingGold;
+
+    // Shiny ruby strawberry with golden seeds & green leafy calyx
+    const berry = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.6, 12), mats.strawberryRed);
+    berry.rotation.x = Math.PI;
+    berry.castShadow = true;
+    spinGroup.add(berry);
+
+    const cap = new THREE.Mesh(new THREE.SphereGeometry(0.26, 12, 8), mats.strawberryRed);
+    cap.scale.set(1, 0.55, 1);
+    cap.position.y = 0.21;
+    spinGroup.add(cap);
+
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2;
+      const leaf = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.24, 5), mats.foliageBright);
+      leaf.position.set(Math.cos(a) * 0.13, 0.36, Math.sin(a) * 0.13);
+      leaf.rotation.z = -Math.cos(a) * 0.9;
+      leaf.rotation.x = Math.sin(a) * 0.9;
+      spinGroup.add(leaf);
+    }
+
+    const seedGeo = new THREE.SphereGeometry(0.032, 6, 6);
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      const seed = new THREE.Mesh(seedGeo, mats.strawberrySeed);
+      seed.position.set(Math.cos(a) * 0.23, 0.04 + (i % 2) * 0.1, Math.sin(a) * 0.23);
+      spinGroup.add(seed);
+    }
+  }
+
+  // Always place a clear ground reference directly on the road (y = 0.04) so height is immediately legible!
+  const groundShadow = new THREE.Mesh(
+    new THREE.CircleGeometry(isAirborne ? 0.36 : 0.34, 16),
+    mats.airGroundShadow,
+  );
+  groundShadow.rotation.x = -Math.PI / 2;
+  groundShadow.position.y = 0.038;
+  group.add(groundShadow);
+
+  const groundRing = new THREE.Mesh(
+    new THREE.RingGeometry(isAirborne ? 0.44 : 0.35, isAirborne ? 0.6 : 0.46, 22),
+    ringMat,
+  );
+  groundRing.rotation.x = -Math.PI / 2;
+  groundRing.position.y = 0.045;
+  group.add(groundRing);
+
+  if (isAirborne) {
+    // Unmistakable visual height cues for floating jump-to-collect food:
+    // 1. Slender translucent golden vertical light pillar from road up to the floating food
+    const beamHeight = Math.max(0.8, baseY - 0.32);
+    const beam = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.09, 0.32, beamHeight, 12, 1, true),
+      mats.airBeamGold,
+    );
+    beam.position.y = 0.05 + beamHeight * 0.5;
+    group.add(beam);
+
+    // 2. Two animated upward-rising golden shimmer rings climbing the light beam (signals "JUMP UP!")
+    const ringGeo = new THREE.TorusGeometry(0.32, 0.032, 6, 18);
+    for (let i = 0; i < 2; i++) {
+      const rMesh = new THREE.Mesh(ringGeo, ringMat);
+      rMesh.rotation.x = Math.PI / 2;
+      rMesh.position.y = 0.2 + i * (beamHeight * 0.5);
+      group.add(rMesh);
+      risingRings.push(rMesh);
+    }
+
+    // 3. Tilted luminous halo + cute fluttering little wings flanking the floating food!
+    const airHalo = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.035, 8, 22), ringMat);
+    airHalo.rotation.x = Math.PI / 2.6;
+    visualGroup.add(airHalo);
+
+    const wingGeo = new THREE.BoxGeometry(0.36, 0.14, 0.04);
+    leftWing = new THREE.Mesh(wingGeo, mats.airWingWhite);
+    leftWing.position.set(-0.52, 0.06, 0);
+    leftWing.rotation.z = 0.25;
+    visualGroup.add(leftWing);
+
+    rightWing = new THREE.Mesh(wingGeo, mats.airWingWhite);
+    rightWing.position.set(0.52, 0.06, 0);
+    rightWing.rotation.z = -0.25;
+    visualGroup.add(rightWing);
+  }
+
+  visualGroup.position.y = baseY;
+
+  return {
+    group,
+    visualGroup,
+    spinGroup,
+    risingRings,
+    leftWing,
+    rightWing,
+    isAirborne,
+    kind,
+    points,
+    lane,
+    baseY,
+    collected: false,
+    phaseOffset: Math.random() * Math.PI * 2,
+  };
+}
+
+// ============================================================================
+// SPEED BOOST PAD BUILDER (Glowing lane strip with animated >>> chevrons)
+// ============================================================================
+
+export function buildBoostPad(
+  lane: number,
+  laneWidth: number,
+  mats: WorldMaterialLibrary,
+): BoostPadEntity {
+  const group = new THREE.Group();
+
+  // Flush track base strip
+  const pad = new THREE.Mesh(new THREE.BoxGeometry(1.86, 0.06, 3.85), mats.boostPadBase);
+  pad.position.y = 0.032;
+  pad.receiveShadow = true;
+  group.add(pad);
+
+  // Glowing side rails framing the boost strip
+  [-0.92, 0.92].forEach((rx) => {
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.09, 3.9), mats.boostBorder);
+    rail.position.set(rx, 0.048, 0);
+    group.add(rail);
+  });
+
+  // 3 forward-pointing chevrons (>>> pointing toward -Z) that pulse in sequence!
+  const chevrons: THREE.Group[] = [];
+  const armGeo = new THREE.BoxGeometry(0.68, 0.03, 0.22);
+
+  for (let i = 0; i < 3; i++) {
+    const chev = new THREE.Group();
+    const leftArm = new THREE.Mesh(armGeo, mats.boostChevron);
+    leftArm.position.set(-0.26, 0, 0.16);
+    leftArm.rotation.y = 0.62;
+    chev.add(leftArm);
+
+    const rightArm = new THREE.Mesh(armGeo, mats.boostChevron);
+    rightArm.position.set(0.26, 0, 0.16);
+    rightArm.rotation.y = -0.62;
+    chev.add(rightArm);
+
+    chev.position.set(0, 0.075, 1.15 - i * 1.15);
+    group.add(chev);
+    chevrons.push(chev);
+  }
+
+  return {
+    group,
+    chevrons,
+    lane,
+    baseX: lane * laneWidth,
+    halfWidth: 0.88,
+    halfDepth: 1.85,
+    triggered: false,
+  };
+}
+
+// ============================================================================
+// BIOME SCENERY PROP BUILDERS (School / Forest / Neighborhood Home)
+// ============================================================================
+
+export function buildSchoolGateArch(mats: WorldMaterialLibrary): THREE.Group {
+  const arch = new THREE.Group();
+
+  // Brick pillars on both sides of the 3-lane track
+  [-4.6, 4.6].forEach((px) => {
+    const pillar = new THREE.Mesh(new THREE.BoxGeometry(1.1, 4.4, 1.1), mats.brickWall);
+    pillar.position.set(px, 2.2, 0);
+    pillar.castShadow = true;
+    pillar.receiveShadow = true;
+    arch.add(pillar);
+
+    const cap = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.32, 1.3), mats.creamPlaster);
+    cap.position.set(px, 4.5, 0);
+    arch.add(cap);
+  });
+
+  // Overhead wrought-iron school archway beam
+  const beam = new THREE.Mesh(new THREE.BoxGeometry(10.2, 0.48, 0.4), mats.darkMetal);
+  beam.position.set(0, 4.2, 0);
+  beam.castShadow = true;
+  arch.add(beam);
+
+  const plaque = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.72, 0.28), mats.creamPlaster);
+  plaque.position.set(0, 4.65, 0);
+  arch.add(plaque);
+
+  const trim = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.18, 0.34), mats.brickWall);
+  trim.position.set(0, 4.65, 0);
+  arch.add(trim);
+
+  return arch;
+}
+
+export function buildSceneryProp(biome: BiomeId, side: -1 | 1, mats: WorldMaterialLibrary): THREE.Group {
+  const group = new THREE.Group();
+  const r = Math.random();
+
+  if (biome === 'school') {
+    if (r < 0.32) {
+      // Low brick school perimeter wall + iron fence bars
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(0.65, 1.35, 5.2), mats.brickWall);
+      wall.position.set(0, 0.675, 0);
+      wall.castShadow = true;
+      wall.receiveShadow = true;
+      group.add(wall);
+
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.18, 5.3), mats.creamPlaster);
+      cap.position.set(0, 1.42, 0);
+      group.add(cap);
+
+      for (let z = -2.0; z <= 2.0; z += 0.8) {
+        const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.9, 6), mats.darkMetal);
+        bar.position.set(0, 1.9, z);
+        group.add(bar);
+      }
+      const topRail = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.09, 5.1), mats.darkMetal);
+      topRail.position.set(0, 2.34, 0);
+      group.add(topRail);
+    } else if (r < 0.58) {
+      // Street lamp post + sidewalk planter tree
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.12, 4.4, 8), mats.darkMetal);
+      pole.position.set(0, 2.2, 0);
+      pole.castShadow = true;
+      group.add(pole);
+
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.1, 0.1), mats.darkMetal);
+      arm.position.set(-side * 0.52, 4.35, 0);
+      group.add(arm);
+
+      const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8), mats.lampGlow);
+      lamp.position.set(-side * 1.0, 4.18, 0);
+      group.add(lamp);
+    } else if (r < 0.82) {
+      // Sidewalk planter street tree
+      const planter = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.42, 1.4), mats.creamPlaster);
+      planter.position.y = 0.21;
+      planter.receiveShadow = true;
+      group.add(planter);
+
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, 2.1, 8), mats.barkDark);
+      trunk.position.y = 1.25;
+      trunk.castShadow = true;
+      group.add(trunk);
+
+      const crown1 = new THREE.Mesh(new THREE.DodecahedronGeometry(1.1, 0), mats.foliageBright);
+      crown1.position.set(0, 2.85, 0);
+      crown1.castShadow = true;
+      group.add(crown1);
+
+      const crown2 = new THREE.Mesh(new THREE.DodecahedronGeometry(0.78, 0), mats.foliageDeep);
+      crown2.position.set(side * 0.45, 2.55, 0.35);
+      group.add(crown2);
+    } else {
+      // School classroom wing facade set back behind the wall
+      const building = new THREE.Mesh(new THREE.BoxGeometry(4.6, 4.8, 6.2), mats.creamPlaster);
+      building.position.set(side * 3.4, 2.4, 0);
+      building.castShadow = true;
+      building.receiveShadow = true;
+      group.add(building);
+
+      const roofBand = new THREE.Mesh(new THREE.BoxGeometry(4.9, 0.45, 6.5), mats.brickWall);
+      roofBand.position.set(side * 3.4, 4.95, 0);
+      group.add(roofBand);
+
+      for (let wz = -1.8; wz <= 1.8; wz += 1.8) {
+        const win = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.1, 1.05), mats.windowWarm);
+        win.position.set(side * 1.08, 3.05, wz);
+        group.add(win);
+      }
+    }
+  } else if (biome === 'forest') {
+    if (r < 0.38) {
+      // Tall layered pine tree
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.32, 1.9, 8), mats.barkDark);
+      trunk.position.y = 0.95;
+      trunk.castShadow = true;
+      group.add(trunk);
+
+      const tiers = [
+        [1.55, 2.1, 2.3],
+        [1.2, 1.85, 3.35],
+        [0.82, 1.5, 4.35],
+      ];
+      tiers.forEach(([rad, h, y], idx) => {
+        const cone = new THREE.Mesh(
+          new THREE.ConeGeometry(rad, h, 8),
+          idx % 2 === 0 ? mats.foliageDeep : mats.foliageBright,
+        );
+        cone.position.y = y;
+        cone.castShadow = true;
+        group.add(cone);
+      });
+    } else if (r < 0.64) {
+      // Leafy garden / oak tree
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.34, 2.4, 8), mats.barkLight);
+      trunk.position.y = 1.2;
+      trunk.castShadow = true;
+      group.add(trunk);
+
+      const mainCanopy = new THREE.Mesh(new THREE.DodecahedronGeometry(1.45, 0), mats.foliageBright);
+      mainCanopy.position.set(0, 3.2, 0);
+      mainCanopy.castShadow = true;
+      group.add(mainCanopy);
+
+      const subCanopy = new THREE.Mesh(new THREE.DodecahedronGeometry(1.0, 0), mats.foliageDeep);
+      subCanopy.position.set(side * 0.7, 2.7, -0.5);
+      group.add(subCanopy);
+    } else if (r < 0.84) {
+      // Rustic wooden split-rail fence + wildflowers
+      [-1.8, 0, 1.8].forEach((fz) => {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.15, 0.18), mats.woodFence);
+        post.position.set(0, 0.575, fz);
+        post.castShadow = true;
+        group.add(post);
+      });
+      [0.45, 0.88].forEach((ry) => {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.14, 4.2), mats.woodFence);
+        rail.position.set(0, ry, 0);
+        group.add(rail);
+      });
+
+      const flowerMat = mats.flowerColors[Math.floor(Math.random() * mats.flowerColors.length)];
+      for (let i = 0; i < 4; i++) {
+        const flower = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 6), flowerMat);
+        flower.position.set(-side * 0.35 + (Math.random() - 0.5) * 0.25, 0.22, (i - 1.5) * 0.9);
+        group.add(flower);
+      }
+    } else {
+      // Flowering garden bush + mossy stone
+      const bush = new THREE.Mesh(new THREE.DodecahedronGeometry(0.9, 0), mats.foliageBright);
+      bush.scale.set(1.2, 0.85, 1.15);
+      bush.position.y = 0.65;
+      bush.castShadow = true;
+      group.add(bush);
+
+      const flowerMat = mats.flowerColors[Math.floor(Math.random() * mats.flowerColors.length)];
+      for (let i = 0; i < 5; i++) {
+        const bloom = new THREE.Mesh(new THREE.SphereGeometry(0.15, 8, 6), flowerMat);
+        bloom.position.set(
+          (Math.random() - 0.5) * 1.1,
+          0.7 + Math.random() * 0.5,
+          (Math.random() - 0.5) * 1.0,
+        );
+        group.add(bloom);
+      }
+    }
+  } else {
+    // BIOME: HOME (Cozy golden-hour residential neighborhood!)
+    if (r < 0.38) {
+      // Cozy residential house with pitched roof, glowing window & front garden wall
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(0.45, 1.2, 5.2), mats.creamPlaster);
+      wall.position.set(0, 0.6, 0);
+      wall.castShadow = true;
+      group.add(wall);
+
+      const gate = new THREE.Mesh(new THREE.BoxGeometry(0.5, 1.25, 1.6), mats.woodFence);
+      gate.position.set(0, 0.625, 0);
+      group.add(gate);
+
+      const houseBody = new THREE.Mesh(new THREE.BoxGeometry(4.2, 3.3, 4.6), mats.creamPlaster);
+      houseBody.position.set(side * 3.5, 1.65, 0);
+      houseBody.castShadow = true;
+      houseBody.receiveShadow = true;
+      group.add(houseBody);
+
+      const roofMat = Math.random() < 0.6 ? mats.roofTile : mats.roofSlate;
+      const roof = new THREE.Mesh(new THREE.ConeGeometry(3.55, 2.0, 4), roofMat);
+      roof.position.set(side * 3.5, 4.25, 0);
+      roof.rotation.y = Math.PI / 4;
+      roof.castShadow = true;
+      group.add(roof);
+
+      const win = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.0, 1.1), mats.windowWarm);
+      win.position.set(side * 1.38, 1.9, 0.9);
+      group.add(win);
+
+      const door = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.75, 0.95), mats.barkDark);
+      door.position.set(side * 1.38, 0.9, -0.95);
+      group.add(door);
+    } else if (r < 0.68) {
+      // Tree-lined residential street tree (mix of golden-warm & lush foliage)
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.26, 2.2, 8), mats.barkDark);
+      trunk.position.y = 1.1;
+      trunk.castShadow = true;
+      group.add(trunk);
+
+      const canopyMat = Math.random() < 0.4 ? mats.foliageAutumn : mats.foliageBright;
+      const crown = new THREE.Mesh(new THREE.DodecahedronGeometry(1.25, 0), canopyMat);
+      crown.position.y = 2.9;
+      crown.castShadow = true;
+      group.add(crown);
+
+      const hedge = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.72, 2.8), mats.foliageDeep);
+      hedge.position.set(side * 0.45, 0.36, 0);
+      hedge.castShadow = true;
+      group.add(hedge);
+    } else {
+      // Warm residential street lantern + wooden mailbox
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.1, 3.6, 8), mats.darkMetal);
+      pole.position.y = 1.8;
+      pole.castShadow = true;
+      group.add(pole);
+
+      const lantern = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.16, 0.42, 6), mats.lampGlow);
+      lantern.position.y = 3.72;
+      group.add(lantern);
+
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.05, 6), mats.woodFence);
+      post.position.set(side * 0.35, 0.525, 1.2);
+      group.add(post);
+
+      const box = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.28, 0.48), mats.brickWall);
+      box.position.set(side * 0.35, 1.12, 1.2);
+      box.castShadow = true;
+      group.add(box);
+    }
+  }
+
+  return group;
+}

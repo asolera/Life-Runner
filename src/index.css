@@ -1,0 +1,89 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100dvh;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    overscroll-behavior: none;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    background-color: #1f2428;
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  }
+}
+
+.font-display {
+  font-family: 'Outfit', system-ui, -apple-system, sans-serif;
+}
+
+@keyframes floatHeart {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.45) rotate(-8deg);
+  }
+  20% {
+    opacity: 1;
+    transform: translate(-50%, -95%) scale(1.12) rotate(6deg);
+  }
+  75% {
+    opacity: 0.92;
+    transform: translate(-50%, -185%) scale(1) rotate(-4deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -240%) scale(0.75) rotate(8deg);
+  }
+}
+
+@keyframes floatScore {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -30%) scale(0.7);
+  }
+  22% {
+    opacity: 1;
+    transform: translate(-50%, -90%) scale(1.08);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -180%) scale(0.95);
+  }
+}
+
+@keyframes panelEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(16px) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-float-heart {
+  animation: floatHeart 1.15s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-float-score {
+  animation: floatScore 0.85s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-panel-enter {
+  animation: panelEnter 0.28s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-float-heart,
+  .animate-float-score,
+  .animate-panel-enter {
+    animation-duration: 0.01ms !important;
+  }
+}

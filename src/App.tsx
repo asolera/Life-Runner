@@ -1,0 +1,701 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowLeftRight,
+  ArrowUp,
+  HelpCircle,
+  Home,
+  Music,
+  Play,
+  RotateCcw,
+  School,
+  Trees,
+  Trophy,
+  Volume2,
+  VolumeX,
+  X,
+  Zap,
+} from 'lucide-react';
+import lifeIllustrationUrl from './assets/images/life_bunny_illustration_1797963831480.jpg';
+import { GameEngine } from './game/GameEngine';
+import type { BiomeId, FloatingFeedback, HudSnapshot } from './game/types';
+
+const INITIAL_HUD: HudSnapshot = {
+  phase: 'menu',
+  score: 0,
+  highScore: 0,
+  isNewRecord: false,
+  biome: 'school',
+  biomeLabel: 'Escola',
+  veggiesCollected: 0,
+  easterEggsDone: 0,
+  isBoosted: false,
+};
+
+const SWIPE_THRESHOLD_PX = 28;
+
+function BiomeIcon({ biome }: { biome: BiomeId }) {
+  if (biome === 'forest') {
+    return <Trees className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />;
+  }
+  if (biome === 'home') {
+    return <Home className="w-4 h-4 text-amber-300 shrink-0" aria-hidden="true" />;
+  }
+  return <School className="w-4 h-4 text-sky-300 shrink-0" aria-hidden="true" />;
+}
+
+export default function App() {
+  const canvasMountRef = useRef<HTMLDivElement | null>(null);
+  const engineRef = useRef<GameEngine | null>(null);
+
+  const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
+  const [sfxMuted, setSfxMuted] = useState(false);
+  const [musicEnabled, setMusicEnabled] = useState(true);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [illustrationFailed, setIllustrationFailed] = useState(false);
+  const [feedbacks, setFeedbacks] = useState<FloatingFeedback[]>([]);
+  const [webglError, setWebglError] = useState(false);
+
+  const helpOpenRef = useRef(false);
+  helpOpenRef.current = helpOpen;
+
+  // Pointer gesture tracking ref (zero re-renders on touch drag)
+  const gestureRef = useRef<{
+    active: boolean;
+    pointerId: number;
+    startX: number;
+    startY: number;
+    swiped: boolean;
+  }>({
+    active: false,
+    pointerId: -1,
+    startX: 0,
+    startY: 0,
+    swiped: false,
+  });
+
+  const handleFeedback = useCallback((item: FloatingFeedback) => {
+    setFeedbacks((prev) => [...prev.slice(-10), item]);
+    const duration = item.kind === 'heart' ? 1200 : 900;
+    window.setTimeout(() => {
+      setFeedbacks((prev) => prev.filter((f) => f.id !== item.id));
+    }, duration);
+  }, []);
+
+  // Initialize Three.js GameEngine once inside dedicated isolated canvas container
+  useEffect(() => {
+    const mountEl = canvasMountRef.current;
+    if (!mountEl) return;
+
+    try {
+      const engine = new GameEngine(mountEl, {
+        onHudUpdate: (snapshot) => {
+          setHud(snapshot);
+        },
+        onFeedback: handleFeedback,
+      });
+      engineRef.current = engine;
+      setMusicEnabled(engine.isMusicEnabled());
+
+      return () => {
+        engine.dispose();
+        engineRef.current = null;
+      };
+    } catch (err) {
+      console.error('Erro ao iniciar WebGL:', err);
+      setWebglError(true);
+      return undefined;
+    }
+  }, [handleFeedback]);
+
+  // Pause 3D run automatically while Help modal is open
+  useEffect(() => {
+    engineRef.current?.setPaused(helpOpen);
+  }, [helpOpen]);
+
+  const handleStartOrRestart = useCallback(() => {
+    setHelpOpen(false);
+    setFeedbacks([]);
+    engineRef.current?.startGame();
+  }, []);
+
+  const handleReturnToMenu = useCallback(() => {
+    setHelpOpen(false);
+    setFeedbacks([]);
+    engineRef.current?.returnToMenu();
+  }, []);
+
+  const handleToggleSfx = useCallback(() => {
+    setSfxMuted((prev) => {
+      const next = !prev;
+      engineRef.current?.setMuted(next);
+      return next;
+    });
+  }, []);
+
+  const handleToggleMusic = useCallback(() => {
+    setMusicEnabled((prev) => {
+      const next = !prev;
+      engineRef.current?.setMusicEnabled(next);
+      return next;
+    });
+  }, []);
+
+  const handleOpenHelp = useCallback(() => {
+    setHelpOpen(true);
+  }, []);
+
+  const handleCloseHelp = useCallback(() => {
+    setHelpOpen(false);
+  }, []);
+
+  // Desktop keyboard controls (Arrows / WASD + Space + Escape for Help modal)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const engine = engineRef.current;
+      if (!engine) return;
+
+      if (e.code === 'Escape' && helpOpenRef.current) {
+        e.preventDefault();
+        setHelpOpen(false);
+        return;
+      }
+
+      if (helpOpenRef.current) return;
+
+      if (e.code === 'KeyM') {
+        handleToggleMusic();
+        return;
+      }
+
+      const phase = engine.getPhase();
+      if (phase !== 'playing') {
+        if (e.code === 'Space' || e.code === 'Enter') {
+          e.preventDefault();
+          handleStartOrRestart();
+        }
+        return;
+      }
+
+      if (e.repeat) return;
+
+      switch (e.code) {
+        case 'ArrowLeft':
+        case 'KeyA':
+          e.preventDefault();
+          engine.moveLeft();
+          break;
+        case 'ArrowRight':
+        case 'KeyD':
+          e.preventDefault();
+          engine.moveRight();
+          break;
+        case 'ArrowUp':
+        case 'KeyW':
+          e.preventDefault();
+          engine.jump();
+          break;
+        case 'ArrowDown':
+        case 'KeyS':
+          e.preventDefault();
+          engine.slideOrFastFall();
+          break;
+        case 'Space':
+          e.preventDefault();
+          engine.tapOrSpaceAction();
+          break;
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleStartOrRestart, handleToggleMusic]);
+
+  // Unified mobile & desktop pointer swipe / tap handlers
+  const handlePointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (helpOpenRef.current) return;
+    if ((e.target as HTMLElement).closest('button')) return;
+    if (engineRef.current?.getPhase() !== 'playing') return;
+
+    gestureRef.current = {
+      active: true,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      swiped: false,
+    };
+  }, []);
+
+  const handlePointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (helpOpenRef.current) return;
+    const g = gestureRef.current;
+    if (!g.active || g.swiped || g.pointerId !== e.pointerId) return;
+    const engine = engineRef.current;
+    if (!engine || engine.getPhase() !== 'playing') return;
+
+    const dx = e.clientX - g.startX;
+    const dy = e.clientY - g.startY;
+    const absX = Math.abs(dx);
+    const absY = Math.abs(dy);
+
+    if (Math.max(absX, absY) >= SWIPE_THRESHOLD_PX) {
+      g.swiped = true;
+      if (absX > absY) {
+        if (dx < 0) engine.moveLeft();
+        else engine.moveRight();
+      } else {
+        if (dy < 0) engine.jump();
+        else engine.slideOrFastFall();
+      }
+    }
+  }, []);
+
+  const handlePointerUp = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    const g = gestureRef.current;
+    if (!g.active || g.pointerId !== e.pointerId) return;
+    const wasSwiped = g.swiped;
+    g.active = false;
+    g.pointerId = -1;
+
+    if (helpOpenRef.current) return;
+
+    if (!wasSwiped && engineRef.current?.getPhase() === 'playing') {
+      engineRef.current.tapOrSpaceAction();
+    }
+  }, []);
+
+  const handlePointerCancel = useCallback(() => {
+    gestureRef.current.active = false;
+    gestureRef.current.pointerId = -1;
+  }, []);
+
+  return (
+    <main
+      className="relative w-full h-[100dvh] overflow-hidden select-none touch-none bg-[#1f2428] text-white"
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerCancel}
+    >
+      {/* Dedicated isolated WebGL canvas container (never touched by React re-renders) */}
+      <div ref={canvasMountRef} className="absolute inset-0 w-full h-full" />
+
+      {/* Graceful fallback if WebGL is unavailable */}
+      {webglError && (
+        <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#1b1816] p-6 text-center">
+          <div className="max-w-sm space-y-3">
+            <h1 className="font-display text-2xl font-bold text-white">Life Runner</h1>
+            <p className="text-sm text-stone-300">
+              Não foi possível iniciar o WebGL neste navegador. Tente atualizar a página ou usar um navegador compatível com 3D.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Floating Hearts (Easter Egg) & Veggie Score Popups */}
+      <div className="pointer-events-none absolute inset-0 z-10 overflow-hidden">
+        {feedbacks.map((item) =>
+          item.kind === 'heart' ? (
+            <div
+              key={item.id}
+              className="animate-float-heart absolute will-change-transform"
+              style={{ left: `${item.xPercent}%`, top: `${item.yPercent}%` }}
+            >
+              <svg
+                width="42"
+                height="42"
+                viewBox="0 0 24 24"
+                fill="#FF6B9D"
+                stroke="#FFF5F8"
+                strokeWidth="1.4"
+                className="drop-shadow-[0_4px_12px_rgba(255,107,157,0.7)]"
+                aria-hidden="true"
+              >
+                <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
+              </svg>
+            </div>
+          ) : (
+            <div
+              key={item.id}
+              className="animate-float-score font-display absolute text-xl font-extrabold tracking-tight tabular-nums will-change-transform"
+              style={{
+                left: `${item.xPercent}%`,
+                top: `${item.yPercent}%`,
+                color: item.color ?? '#86EFAC',
+                textShadow: '0 2px 8px rgba(0,0,0,0.65)',
+              }}
+            >
+              {item.text}
+            </div>
+          ),
+        )}
+      </div>
+
+      {/* Minimalist Top HUD (visible during gameplay, compact <= 10% viewport height) */}
+      {hud.phase === 'playing' && (
+        <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-2 px-3.5 pt-[max(0.85rem,env(safe-area-inset-top))] pb-2">
+          {/* Score & Record (+ clean Turbo state highlight when boosted) */}
+          <div
+            className={`rounded-xl px-3.5 py-2 border transition-colors duration-200 ${
+              hud.isBoosted
+                ? 'bg-[#0f293b]/90 border-sky-400/70'
+                : 'bg-[#1b1816]/82 border-white/10'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              <div className="font-display text-2xl sm:text-3xl font-extrabold leading-none tracking-tight tabular-nums text-white">
+                {hud.score.toLocaleString('pt-BR')}
+              </div>
+              {hud.isBoosted && (
+                <span className="inline-flex items-center gap-0.5 font-display text-xs font-bold text-sky-300 whitespace-nowrap">
+                  <Zap className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
+                  Turbo
+                </span>
+              )}
+            </div>
+            <div className="mt-1 flex items-center gap-1.5 text-xs font-medium text-stone-300 tabular-nums">
+              <span>Recorde</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-amber-300 font-semibold">
+                {hud.highScore.toLocaleString('pt-BR')}
+              </span>
+            </div>
+          </div>
+
+          {/* Discreet Biome Indicator & Action Icons (Help, Music, SFX) */}
+          <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 rounded-xl bg-[#1b1816]/82 px-2.5 sm:px-3 py-2 border border-white/10">
+              <BiomeIcon biome={hud.biome} />
+              <span className="text-xs sm:text-sm font-semibold text-stone-100 whitespace-nowrap">
+                {hud.biomeLabel}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleToggleMusic}
+              aria-label={musicEnabled ? 'Desligar música de fundo' : 'Ligar música de fundo'}
+              title={musicEnabled ? 'Música: ligada' : 'Música: desligada'}
+              className={`pointer-events-auto relative flex h-11 w-11 items-center justify-center rounded-xl border transition-transform duration-150 active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400 ${
+                musicEnabled
+                  ? 'bg-[#1b1816]/82 border-white/10 text-amber-300 hover:bg-[#2a2521]'
+                  : 'bg-[#1b1816]/82 border-white/10 text-stone-400 hover:bg-[#2a2521]'
+              }`}
+            >
+              <Music className="w-5 h-5" />
+              {!musicEnabled && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute h-0.5 w-6 rotate-45 rounded-full bg-stone-400"
+                />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleToggleSfx}
+              aria-label={sfxMuted ? 'Ativar efeitos sonoros' : 'Silenciar efeitos sonoros'}
+              title={sfxMuted ? 'Efeitos: desligados' : 'Efeitos: ligados'}
+              className="pointer-events-auto flex h-11 w-11 items-center justify-center rounded-xl bg-[#1b1816]/82 border border-white/10 text-stone-100 transition-transform duration-150 hover:bg-[#2a2521] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400"
+            >
+              {sfxMuted ? <VolumeX className="w-5 h-5 text-stone-400" /> : <Volume2 className="w-5 h-5" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleOpenHelp}
+              aria-label="Ajuda e comandos"
+              title="Ajuda"
+              className="pointer-events-auto flex h-11 w-11 items-center justify-center rounded-xl bg-[#1b1816]/82 border border-white/10 text-stone-100 transition-transform duration-150 hover:bg-[#2a2521] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400"
+            >
+              <HelpCircle className="w-5 h-5" />
+            </button>
+          </div>
+        </header>
+      )}
+
+      {/* START SCREEN (with Life's custom illustration, title, audio controls & Help button) */}
+      {hud.phase === 'menu' && (
+        <section className="absolute inset-0 z-20 flex flex-col justify-between px-5 pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] pointer-events-none">
+          {/* Top Utility Bar (Help, Music, SFX) */}
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={handleToggleMusic}
+              aria-label={musicEnabled ? 'Desligar música de fundo' : 'Ligar música de fundo'}
+              title={musicEnabled ? 'Música: ligada' : 'Música: desligada'}
+              className={`pointer-events-auto relative flex h-11 w-11 items-center justify-center rounded-xl bg-[#1b1816]/82 border border-white/12 transition-transform duration-150 hover:bg-[#2a2521] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400 ${
+                musicEnabled ? 'text-amber-300' : 'text-stone-400'
+              }`}
+            >
+              <Music className="w-5 h-5" />
+              {!musicEnabled && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute h-0.5 w-6 rotate-45 rounded-full bg-stone-400"
+                />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleToggleSfx}
+              aria-label={sfxMuted ? 'Ativar efeitos sonoros' : 'Silenciar efeitos sonoros'}
+              title={sfxMuted ? 'Efeitos: desligados' : 'Efeitos: ligados'}
+              className="pointer-events-auto flex h-11 w-11 items-center justify-center rounded-xl bg-[#1b1816]/82 border border-white/12 text-stone-100 transition-transform duration-150 hover:bg-[#2a2521] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400"
+            >
+              {sfxMuted ? <VolumeX className="w-5 h-5 text-stone-400" /> : <Volume2 className="w-5 h-5" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleOpenHelp}
+              aria-label="Abrir ajuda de comandos"
+              title="Ajuda"
+              className="pointer-events-auto flex h-11 items-center gap-1.5 rounded-xl bg-[#1b1816]/82 border border-white/12 px-3.5 text-sm font-semibold text-stone-100 transition-transform duration-150 hover:bg-[#2a2521] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400 whitespace-nowrap"
+            >
+              <HelpCircle className="w-4 h-4 text-amber-300 shrink-0" />
+              <span>Ajuda</span>
+            </button>
+          </div>
+
+          {/* Center Title + Illustrated Medallion of Life */}
+          <div className="flex flex-col items-center text-center animate-panel-enter my-auto py-2">
+            <div className="relative mb-3.5 h-36 w-36 sm:h-44 sm:w-44 rounded-full p-1.5 bg-[#FFF9ED] shadow-[0_14px_38px_rgba(22,15,10,0.45)] ring-4 ring-amber-400/80">
+              {!illustrationFailed ? (
+                <img
+                  src={lifeIllustrationUrl}
+                  alt="Ilustração da coelha Life com alface e cenoura"
+                  referrerPolicy="no-referrer"
+                  onError={() => setIllustrationFailed(true)}
+                  className="h-full w-full rounded-full object-cover"
+                />
+              ) : (
+                <div className="flex h-full w-full items-center justify-center rounded-full bg-amber-100 font-display text-3xl font-extrabold text-amber-900">
+                  Life
+                </div>
+              )}
+            </div>
+
+            <h1
+              className="font-display text-4xl sm:text-5xl font-extrabold tracking-tight text-white text-balance"
+              style={{ textShadow: '0 4px 20px rgba(20, 14, 10, 0.58)' }}
+            >
+              Life Runner
+            </h1>
+            <p
+              className="mt-1.5 max-w-xs text-sm sm:text-base font-medium text-white/95"
+              style={{ textShadow: '0 2px 10px rgba(20, 14, 10, 0.58)' }}
+            >
+              Ajude a Life na volta da escola pela floresta até casa
+            </p>
+          </div>
+
+          {/* Bottom Play Dock */}
+          <div className="mx-auto w-full max-w-sm animate-panel-enter">
+            <div className="pointer-events-auto rounded-2xl bg-[#1b1816]/90 border border-white/12 p-5 shadow-2xl">
+              <div className="flex items-center justify-between border-b border-white/10 pb-3.5 mb-4">
+                <div className="flex items-center gap-2 text-sm text-stone-300">
+                  <Trophy className="w-4 h-4 text-amber-400 shrink-0" aria-hidden="true" />
+                  <span>Maior Pontuação</span>
+                </div>
+                <span className="font-display text-xl font-bold text-amber-300 tabular-nums">
+                  {hud.highScore.toLocaleString('pt-BR')}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleStartOrRestart}
+                className="flex w-full min-h-[52px] items-center justify-center gap-2.5 rounded-xl bg-amber-500 px-6 py-3.5 font-display text-lg font-bold text-[#1b140d] shadow-lg transition-all duration-150 hover:bg-amber-400 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 whitespace-nowrap"
+              >
+                <Play className="w-5 h-5 fill-current" aria-hidden="true" />
+                <span>Jogar</span>
+              </button>
+
+              <p className="mt-3 text-center text-xs leading-relaxed text-stone-300">
+                Deslize para mover, pular ou abaixar · Toque na tela para pular
+              </p>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* GAME OVER SCREEN */}
+      {hud.phase === 'gameover' && (
+        <section className="absolute inset-0 z-20 flex items-center justify-center bg-black/45 px-5">
+          <div className="animate-panel-enter w-full max-w-sm rounded-2xl bg-[#1b1816]/94 border border-white/14 p-6 shadow-2xl">
+            <div className="text-center">
+              {hud.isNewRecord && (
+                <div className="mb-1.5 inline-flex items-center gap-1.5 font-display text-sm font-bold text-amber-300">
+                  <Trophy className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>Novo Recorde!</span>
+                </div>
+              )}
+              <h2 className="font-display text-3xl font-extrabold tracking-tight text-white">
+                Fim de Corrida
+              </h2>
+              <p className="mt-1 text-xs font-medium text-stone-300">
+                Bioma: {hud.biomeLabel} · {hud.veggiesCollected}{' '}
+                {hud.veggiesCollected === 1 ? 'verdura' : 'verduras'}
+              </p>
+            </div>
+
+            {/* Clean two-column score readout separated by a hairline */}
+            <div className="my-5 grid grid-cols-2 divide-x divide-white/12 border-y border-white/12 py-4 text-center">
+              <div className="px-2">
+                <div className="text-xs font-medium text-stone-400">Pontuação</div>
+                <div className="mt-1 font-display text-3xl font-extrabold text-white tabular-nums">
+                  {hud.score.toLocaleString('pt-BR')}
+                </div>
+              </div>
+              <div className="px-2">
+                <div className="text-xs font-medium text-stone-400">Recorde</div>
+                <div className="mt-1 font-display text-3xl font-extrabold text-amber-300 tabular-nums">
+                  {hud.highScore.toLocaleString('pt-BR')}
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                onClick={handleStartOrRestart}
+                className="flex w-full min-h-[52px] items-center justify-center gap-2.5 rounded-xl bg-amber-500 px-6 py-3.5 font-display text-lg font-bold text-[#1b140d] shadow-lg transition-all duration-150 hover:bg-amber-400 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 whitespace-nowrap"
+              >
+                <RotateCcw className="w-5 h-5" aria-hidden="true" />
+                <span>Jogar Novamente</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleReturnToMenu}
+                className="flex w-full min-h-[46px] items-center justify-center gap-2 rounded-xl bg-white/8 border border-white/12 px-5 py-2.5 font-display text-sm font-bold text-white transition-colors hover:bg-white/14 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 whitespace-nowrap"
+              >
+                <Home className="w-4 h-4 text-amber-300" aria-hidden="true" />
+                <span>Tela Inicial</span>
+              </button>
+
+              <div className="flex items-center justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={handleOpenHelp}
+                  className="flex min-h-[42px] items-center gap-1.5 rounded-xl bg-white/6 border border-white/10 px-4 py-2 text-xs font-semibold text-stone-200 transition-colors hover:bg-white/12 whitespace-nowrap"
+                >
+                  <HelpCircle className="w-4 h-4 text-amber-300" />
+                  <span>Como Jogar</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleMusic}
+                  className="flex min-h-[42px] items-center gap-1.5 rounded-xl bg-white/6 border border-white/10 px-4 py-2 text-xs font-semibold text-stone-200 transition-colors hover:bg-white/12 whitespace-nowrap"
+                >
+                  <Music className={`w-4 h-4 ${musicEnabled ? 'text-amber-300' : 'text-stone-400'}`} />
+                  <span>{musicEnabled ? 'Música: On' : 'Música: Off'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* HELP MODAL POPUP (all allowed movements — strictly without the Easter Egg) */}
+      {helpOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="help-dialog-title"
+          className="absolute inset-0 z-40 flex items-center justify-center bg-black/65 px-5"
+          onClick={handleCloseHelp}
+        >
+          <div
+            className="animate-panel-enter w-full max-w-sm rounded-2xl bg-[#1b1816] border border-white/14 p-5 sm:p-6 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-white/10 pb-3.5">
+              <div>
+                <h2 id="help-dialog-title" className="font-display text-xl font-bold text-white">
+                  Como Jogar
+                </h2>
+                <p className="text-xs text-stone-400 mt-0.5">
+                  Movimentos permitidos no celular e no computador
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleCloseHelp}
+                aria-label="Fechar ajuda"
+                className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/8 text-stone-200 transition-colors hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-amber-400"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3.5 text-sm">
+              <div className="flex items-start gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-sky-500/18 text-sky-300">
+                  <ArrowLeftRight className="w-4 h-4" />
+                </div>
+                <div>
+                  <div className="font-semibold text-white">Trocar de faixa</div>
+                  <p className="text-xs text-stone-300 leading-relaxed mt-0.5">
+                    Deslize para a esquerda ou direita na tela (ou use as teclas ← / → / A / D).
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-emerald-500/18 text-emerald-300">
+                  <ArrowUp className="w-4 h-4" />
+                </div>
+                <div>
+                  <div className="font-semibold text-white">Pular</div>
+                  <p className="text-xs text-stone-300 leading-relaxed mt-0.5">
+                    Deslize para cima ou dê um toque rápido na tela no chão (ou use ↑ / W / Espaço) para saltar troncos, buracos e pegar comidas flutuando no ar.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-500/18 text-amber-300">
+                  <ArrowDown className="w-4 h-4" />
+                </div>
+                <div>
+                  <div className="font-semibold text-white">Abaixar ou Cair Rápido</div>
+                  <p className="text-xs text-stone-300 leading-relaxed mt-0.5">
+                    Deslize para baixo (ou use ↓ / S) para passar por baixo de galhos e barreiras altas. Se fizer no ar, a Life desce mais rápido para o chão.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-4 border-t border-white/10 pt-3.5 text-xs text-stone-300 leading-relaxed">
+              <span className="font-semibold text-amber-300">Comidas:</span> Alface (+5), Cenoura (+10) e Brócolis Dourado ou Morango (+25) voando no alto com feixe dourado.
+            </div>
+
+            <div className="mt-5 space-y-2.5">
+              <button
+                type="button"
+                onClick={handleCloseHelp}
+                className="flex w-full min-h-[46px] items-center justify-center rounded-xl bg-amber-500 px-5 py-2.5 font-display text-base font-bold text-[#1b140d] transition-colors hover:bg-amber-400 active:scale-[0.98] whitespace-nowrap"
+              >
+                {hud.phase === 'playing' ? 'Continuar Corrida' : 'Entendi'}
+              </button>
+
+              {hud.phase === 'playing' && (
+                <button
+                  type="button"
+                  onClick={handleReturnToMenu}
+                  className="flex w-full min-h-[44px] items-center justify-center gap-2 rounded-xl bg-white/8 border border-white/12 px-5 py-2.5 font-display text-sm font-bold text-white transition-colors hover:bg-white/14 active:scale-[0.98] whitespace-nowrap"
+                >
+                  <Home className="w-4 h-4 text-amber-300" aria-hidden="true" />
+                  <span>Voltar à Tela Inicial</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </main>
+  );
+}

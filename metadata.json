@@ -1,0 +1,6 @@
+{
+  "name": "Caminho de Casa",
+  "description": "Jogo 3D endless runner vertical mobile-first em Three.js homenageando uma coelha de estimação na jornada da escola pela floresta até casa.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
