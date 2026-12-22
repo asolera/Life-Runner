@@ -115,6 +115,13 @@ export default function App() {
     engineRef.current?.setPaused(helpOpen);
   }, [helpOpen]);
 
+  // Clear focus on Game Over so releasing Space/Enter never clicks a button accidentally
+  useEffect(() => {
+    if (hud.phase === 'gameover' && document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+  }, [hud.phase]);
+
   const handleStartOrRestart = useCallback(() => {
     setHelpOpen(false);
     setFeedbacks([]);
@@ -165,13 +172,21 @@ export default function App() {
 
       if (helpOpenRef.current) return;
 
+      const phase = engine.getPhase();
+      if (phase === 'gameover') {
+        // Disable keyboard triggers on the results modal so Space/Enter during a jump never skips the score screen
+        if (e.code === 'Space' || e.code === 'Enter') {
+          e.preventDefault();
+        }
+        return;
+      }
+
       if (e.code === 'KeyM') {
         handleToggleMusic();
         return;
       }
 
-      const phase = engine.getPhase();
-      if (phase !== 'playing') {
+      if (phase === 'menu') {
         if (e.code === 'Space' || e.code === 'Enter') {
           e.preventDefault();
           handleStartOrRestart();
