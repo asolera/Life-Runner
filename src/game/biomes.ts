@@ -112,20 +112,20 @@ export function evaluateWeatherAtDistance(distance: number): WeatherTargetState 
     return { state: 'clear', rainTarget: 0, stormTarget: 0 };
   }
 
-  const cycleLen = 470;
+  const cycleLen = 680;
   const local = (distance - firstRainStart) % cycleLen;
 
-  if (local < 92) {
-    return { state: 'light_rain', rainTarget: 0.46, stormTarget: 0 };
+  if (local < 70) {
+    return { state: 'light_rain', rainTarget: 0.44, stormTarget: 0 };
   }
-  if (local < 192) {
+  if (local < 140) {
     return { state: 'storm', rainTarget: 1.0, stormTarget: 1.0 };
   }
-  if (local < 325) {
+  if (local < 430) {
     return { state: 'clear', rainTarget: 0, stormTarget: 0 };
   }
-  if (local < 400) {
-    return { state: 'light_rain', rainTarget: 0.46, stormTarget: 0 };
+  if (local < 485) {
+    return { state: 'light_rain', rainTarget: 0.44, stormTarget: 0 };
   }
   return { state: 'clear', rainTarget: 0, stormTarget: 0 };
 }

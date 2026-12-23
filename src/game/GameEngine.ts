@@ -37,16 +37,15 @@ import {
 const HIGH_SCORE_STORAGE_KEY = 'coelha_runner_highscore_v1';
 
 const LANE_WIDTH = 2.4;
-const START_SPEED = 14.0;
-const MAX_SPEED = 29.0;
-const SPEED_ACCEL = 0.24; // units/sec^2 gradual acceleration up to playable cap
+const START_SPEED = 16.0;
+const MAX_SPEED = 58.0;
 
 const JUMP_VELOCITY = 14.2;
 const GRAVITY = 36.5;
 const SLIDE_DURATION = 0.62;
 const EASTER_EGG_DURATION = 0.56;
 const BOOST_DURATION = 3.6;
-const BOOST_SPEED_ADD = 10.5;
+const BOOST_SPEED_ADD = 11.5;
 
 interface ParticleSlot {
   mesh: THREE.Mesh;
@@ -55,6 +54,14 @@ interface ParticleSlot {
   maxLife: number;
   active: boolean;
   gravity: number;
+}
+
+interface BunnyPelletSlot {
+  mesh: THREE.Mesh;
+  vx: number;
+  vy: number;
+  vz: number;
+  active: boolean;
 }
 
 interface SceneryItem {
@@ -150,6 +157,10 @@ export class GameEngine {
   private scenery: SceneryItem[] = [];
   private backdropScenery: SceneryItem[] = [];
   private particles: ParticleSlot[] = [];
+  private pellets: BunnyPelletSlot[] = [];
+  private pelletGeo: THREE.SphereGeometry | null = null;
+  private pelletMat: THREE.MeshStandardMaterial | null = null;
+  private pelletTimer = 3.8;
 
   // Celestial sky (Sun/Moon & Stars for Sunset & Night modes)
   private celestialOrb: THREE.Mesh | null = null;
@@ -365,8 +376,9 @@ export class GameEngine {
     this.scene.add(this.player.root);
     this.scene.add(this.player.contactShadow);
 
-    // 8. Pre-allocated particle pool + celestial sky + alternating 3D rain & lightning
+    // 8. Pre-allocated particle & bunny pellet pools + celestial sky + alternating 3D rain & lightning
     this.initParticlePool();
+    this.initPelletPool();
     this.initCelestialSky();
     this.initRainSystem();
     this.initLightningSystem();
@@ -449,7 +461,8 @@ export class GameEngine {
   }
 
   public moveLeft(): void {
-    if (this.phase !== 'playing') return;
+    // Lane changes are blocked while jumping in mid-air!
+    if (this.phase !== 'playing' || !this.isGrounded) return;
     if (this.targetLane > -1) {
       this.targetLane -= 1;
       this.sound.playLaneShift();
@@ -457,7 +470,8 @@ export class GameEngine {
   }
 
   public moveRight(): void {
-    if (this.phase !== 'playing') return;
+    // Lane changes are blocked while jumping in mid-air!
+    if (this.phase !== 'playing' || !this.isGrounded) return;
     if (this.targetLane < 1) {
       this.targetLane += 1;
       this.sound.playLaneShift();
@@ -535,6 +549,8 @@ export class GameEngine {
       (this.starField.material as THREE.Material).dispose();
       this.starField = null;
     }
+    this.pelletGeo?.dispose();
+    this.pelletMat?.dispose();
     this.textures.dispose();
     this.materials.dispose();
     this.roadMaterial.dispose();
@@ -568,8 +584,8 @@ export class GameEngine {
   private triggerEasterEgg(): void {
     if (this.easterEggCooldown > 0 || this.fallingIntoHole) return;
 
-    // 50/50 random choice between Binky and Hind-Paw Shake
-    const kind: EasterEggKind = Math.random() < 0.5 ? 'binky' : 'hind_shake';
+    // Always perform the joyful mid-air Binky animation (+2 pts + heart!)
+    const kind: EasterEggKind = 'binky';
     this.easterEggKind = kind;
     this.easterEggTime = 0;
     this.easterEggCooldown = 0.36;
@@ -590,18 +606,16 @@ export class GameEngine {
     });
 
     // Binky Easter Egg awards +2 bonus points!
-    if (kind === 'binky') {
-      this.score += 2;
-      this.callbacks.onFeedback({
-        id: this.nextFeedbackId++,
-        kind: 'score',
-        text: '+2',
-        color: '#FDE047',
-        xPercent: Math.min(86, screen.x + 7),
-        yPercent: Math.min(80, screen.y + 4),
-      });
-      this.pushHud(true);
-    }
+    this.score += 2;
+    this.callbacks.onFeedback({
+      id: this.nextFeedbackId++,
+      kind: 'score',
+      text: '+2',
+      color: '#FDE047',
+      xPercent: Math.min(86, screen.x + 7),
+      yPercent: Math.min(80, screen.y + 4),
+    });
+    this.pushHud(true);
   }
 
   private resetWorldForRun(): void {
@@ -664,6 +678,11 @@ export class GameEngine {
     this.currentTimeOfDay = 'day';
     this.lightningFlash = 0;
     this.lightningCooldown = 2.6;
+    this.pelletTimer = 3.2 + Math.random() * 2.5;
+    for (const pel of this.pellets) {
+      pel.active = false;
+      pel.mesh.visible = false;
+    }
     if (this.rainLines) {
       this.rainLines.visible = false;
       (this.rainLines.material as THREE.LineBasicMaterial).opacity = 0;
@@ -963,9 +982,9 @@ export class GameEngine {
     }
 
     // Extra spacing buffer if a moving car spawned so it can never merge with the next wave and trap the player
-    const extraCarPadding = spawnedMovingCar ? 8.5 : 0;
+    const extraCarPadding = spawnedMovingCar ? 8.0 : 0;
     const effectiveSpeed = this.speed + this.boostSpeedBonus;
-    this.distUntilNextWave = 14.5 + effectiveSpeed * 0.42 + extraCarPadding + Math.random() * 4.5;
+    this.distUntilNextWave = 13.0 + effectiveSpeed * 0.35 + extraCarPadding + Math.random() * 3.8;
   }
 
   private pickBlockerKindForBiome(biome: BiomeId, alreadyHasMovingCar: boolean): ObstacleKind {
@@ -1447,6 +1466,82 @@ export class GameEngine {
     }
   }
 
+  private initPelletPool(): void {
+    // Tiny dark glossy bunny pellets ("cocozinhos") — shared geometry & material for zero GC
+    const geo = new THREE.SphereGeometry(0.056, 7, 6);
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0x1a1410,
+      roughness: 0.58,
+      metalness: 0.04,
+    });
+    this.pelletGeo = geo;
+    this.pelletMat = mat;
+
+    for (let i = 0; i < 18; i++) {
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.pellets.push({
+        mesh,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        active: false,
+      });
+    }
+  }
+
+  private spawnBunnyPellets(): void {
+    const count = 1 + Math.floor(Math.random() * 3); // 1 to 3 little round pellets
+    let spawned = 0;
+    for (const pel of this.pellets) {
+      if (pel.active) continue;
+      pel.active = true;
+      pel.mesh.visible = true;
+      pel.mesh.position.set(
+        this.playerX + (Math.random() - 0.5) * 0.14,
+        this.playerY + 0.22 + Math.random() * 0.06,
+        0.52 + Math.random() * 0.1,
+      );
+      pel.mesh.scale.setScalar(0.85 + Math.random() * 0.3);
+      pel.vx = (Math.random() - 0.5) * 0.9;
+      pel.vy = 1.2 + Math.random() * 1.1;
+      pel.vz = 1.2 + Math.random() * 1.5;
+      spawned++;
+      if (spawned >= count) break;
+    }
+  }
+
+  private updatePellets(dt: number, roadSpeed: number): void {
+    for (const pel of this.pellets) {
+      if (!pel.active) continue;
+
+      pel.vy -= 18 * dt;
+      pel.mesh.position.x += pel.vx * dt;
+      pel.mesh.position.y += pel.vy * dt;
+      pel.mesh.position.z += (roadSpeed + pel.vz) * dt;
+
+      // Tiny realistic bounce on the asphalt/trail, then settle & scroll away behind Life
+      if (pel.mesh.position.y <= 0.056) {
+        pel.mesh.position.y = 0.056;
+        if (Math.abs(pel.vy) > 0.7) {
+          pel.vy = -pel.vy * 0.34;
+          pel.vx *= 0.65;
+          pel.vz *= 0.5;
+        } else {
+          pel.vy = 0;
+          pel.vx *= 0.85;
+          pel.vz = 0;
+        }
+      }
+
+      if (pel.mesh.position.z > 10.5) {
+        pel.active = false;
+        pel.mesh.visible = false;
+      }
+    }
+  }
+
   // ==========================================================================
   // MAIN SIMULATION & RENDER LOOP
   // ==========================================================================
@@ -1535,8 +1630,9 @@ export class GameEngine {
     // === PLAYING STATE ===
     this.runTime += dt;
 
-    // 1. Gradual speed acceleration + temporary Speed Boost Pad surge!
-    this.speed = Math.min(MAX_SPEED, this.speed + SPEED_ACCEL * dt);
+    // 1. Progressive multi-stage speed acceleration (keeps ramping well past 10,000+ pts!) + Speed Boost surge
+    const currentAccel = this.speed < 34 ? 0.26 : this.speed < 46 ? 0.11 : 0.06;
+    this.speed = Math.min(MAX_SPEED, this.speed + currentAccel * dt);
 
     const wasBoosted = this.boostTimer > 0;
     if (this.boostTimer > 0) {
@@ -1572,10 +1668,10 @@ export class GameEngine {
     this.applyBiomeVisuals(this.distance, dt);
     this.updateRain(dt, effectiveSpeed);
 
-    // 2. Player horizontal lane damping + tilt calculation
+    // 2. Player horizontal lane damping + tilt calculation (extra snappy on ground at high speed)
     this.prevPlayerX = this.playerX;
     const targetX = this.targetLane * LANE_WIDTH;
-    this.playerX = THREE.MathUtils.damp(this.playerX, targetX, 16, dt);
+    this.playerX = THREE.MathUtils.damp(this.playerX, targetX, 18, dt);
     const lateralVel = dt > 0.0001 ? (this.playerX - this.prevPlayerX) / dt : 0;
     const laneBank = THREE.MathUtils.clamp(lateralVel * 0.09, -1.1, 1.1);
 
@@ -1637,6 +1733,16 @@ export class GameEngine {
         }
       }
     }
+
+    // Occasional realistic tiny bunny pellets ("cocozinhos") hopping out behind Life's tail!
+    if (!this.fallingIntoHole) {
+      this.pelletTimer -= dt;
+      if (this.pelletTimer <= 0) {
+        this.spawnBunnyPellets();
+        this.pelletTimer = 3.5 + Math.random() * 4.0;
+      }
+    }
+    this.updatePellets(dt, effectiveSpeed);
 
     this.player.root.position.set(this.playerX, this.playerY, 0);
 
@@ -1917,8 +2023,8 @@ export class GameEngine {
     const aspect = this.container.clientWidth / Math.max(1, this.container.clientHeight);
     const baseFov = aspect < 0.7 ? 66 : aspect < 1.0 ? 60 : 54;
     const speedRatio = THREE.MathUtils.clamp((this.speed - START_SPEED) / (MAX_SPEED - START_SPEED), 0, 1);
-    const boostFov = (this.boostSpeedBonus / BOOST_SPEED_ADD) * 8.0;
-    const targetFov = baseFov + speedRatio * 6.5 + boostFov;
+    const boostFov = (this.boostSpeedBonus / BOOST_SPEED_ADD) * 7.5;
+    const targetFov = baseFov + speedRatio * 10.5 + boostFov;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 5, dt);
       this.camera.updateProjectionMatrix();
