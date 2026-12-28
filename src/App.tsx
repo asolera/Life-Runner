@@ -12,6 +12,7 @@ import {
   Play,
   RotateCcw,
   School,
+  Sparkles,
   Sunset,
   Trees,
   Trophy,
@@ -23,6 +24,9 @@ import {
 import lifeIllustrationUrl from './assets/images/life_bunny_illustration_1797963831480.jpg';
 import { GameEngine } from './game/GameEngine';
 import type { BiomeId, FloatingFeedback, HudSnapshot } from './game/types';
+import { GameEngineV2, type V2LoadProgress } from './game-v2/GameEngineV2';
+
+type GameVersion = 'v1' | 'v2';
 
 const INITIAL_HUD: HudSnapshot = {
   phase: 'menu',
@@ -52,8 +56,13 @@ function BiomeIcon({ biome }: { biome: BiomeId }) {
 
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
-  const engineRef = useRef<GameEngine | null>(null);
+  const engineRef = useRef<GameEngine | GameEngineV2 | null>(null);
 
+  const [gameVersion, setGameVersion] = useState<GameVersion>('v2');
+  const [v2Loading, setV2Loading] = useState<V2LoadProgress | null>({
+    percent: 4,
+    label: 'Preparando Life Runner V2...',
+  });
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [sfxMuted, setSfxMuted] = useState(false);
   const [musicEnabled, setMusicEnabled] = useState(true);
@@ -64,6 +73,10 @@ export default function App() {
 
   const helpOpenRef = useRef(false);
   helpOpenRef.current = helpOpen;
+  const sfxMutedRef = useRef(false);
+  sfxMutedRef.current = sfxMuted;
+  const v2LoadingRef = useRef(false);
+  v2LoadingRef.current = v2Loading !== null;
 
   // Pointer gesture tracking ref (zero re-renders on touch drag)
   const gestureRef = useRef<{
@@ -88,31 +101,78 @@ export default function App() {
     }, duration);
   }, []);
 
-  // Initialize Three.js GameEngine once inside dedicated isolated canvas container
+  // Initialize Three.js GameEngine (V1 synchronous or V2 async with loading bar)
   useEffect(() => {
     const mountEl = canvasMountRef.current;
     if (!mountEl) return;
 
-    try {
-      const engine = new GameEngine(mountEl, {
-        onHudUpdate: (snapshot) => {
-          setHud(snapshot);
-        },
-        onFeedback: handleFeedback,
-      });
-      engineRef.current = engine;
-      setMusicEnabled(engine.isMusicEnabled());
+    let cancelled = false;
+    let doneTimer = 0;
+    let activeEngine: GameEngine | GameEngineV2 | null = null;
 
-      return () => {
-        engine.dispose();
-        engineRef.current = null;
-      };
-    } catch (err) {
-      console.error('Erro ao iniciar WebGL:', err);
-      setWebglError(true);
-      return undefined;
+    setWebglError(false);
+    setFeedbacks([]);
+    setHud(INITIAL_HUD);
+
+    const callbacks = {
+      onHudUpdate: (snapshot: HudSnapshot) => {
+        if (!cancelled) setHud(snapshot);
+      },
+      onFeedback: handleFeedback,
+    };
+
+    if (gameVersion === 'v1') {
+      setV2Loading(null);
+      try {
+        activeEngine = new GameEngine(mountEl, callbacks);
+        activeEngine.setMuted(sfxMutedRef.current);
+        engineRef.current = activeEngine;
+        setMusicEnabled(activeEngine.isMusicEnabled());
+      } catch (err) {
+        console.error('Erro ao iniciar WebGL:', err);
+        setWebglError(true);
+      }
+    } else {
+      setV2Loading({ percent: 4, label: 'Preparando Life Runner V2...' });
+      GameEngineV2.createAsync(
+        mountEl,
+        callbacks,
+        (progress) => {
+          if (!cancelled) setV2Loading(progress);
+        },
+        () => cancelled,
+      )
+        .then((engine) => {
+          if (cancelled || !engine) {
+            engine?.dispose();
+            return;
+          }
+          activeEngine = engine;
+          engine.setMuted(sfxMutedRef.current);
+          engineRef.current = engine;
+          setMusicEnabled(engine.isMusicEnabled());
+          doneTimer = window.setTimeout(() => {
+            if (!cancelled) setV2Loading(null);
+          }, 180);
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          console.error('Erro ao iniciar WebGL V2:', err);
+          setV2Loading(null);
+          setWebglError(true);
+        });
     }
-  }, [handleFeedback]);
+
+    return () => {
+      cancelled = true;
+      if (doneTimer) window.clearTimeout(doneTimer);
+      if (activeEngine) {
+        activeEngine.dispose();
+        activeEngine = null;
+      }
+      engineRef.current = null;
+    };
+  }, [gameVersion, handleFeedback]);
 
   // Pause 3D run automatically while Help modal is open
   useEffect(() => {
@@ -136,6 +196,12 @@ export default function App() {
     setHelpOpen(false);
     setFeedbacks([]);
     engineRef.current?.returnToMenu();
+  }, []);
+
+  const handleToggleVersion = useCallback(() => {
+    setHelpOpen(false);
+    setFeedbacks([]);
+    setGameVersion((prev) => (prev === 'v1' ? 'v2' : 'v1'));
   }, []);
 
   const handleToggleSfx = useCallback(() => {
@@ -174,7 +240,7 @@ export default function App() {
         return;
       }
 
-      if (helpOpenRef.current) return;
+      if (helpOpenRef.current || v2LoadingRef.current) return;
 
       const phase = engine.getPhase();
       if (phase === 'gameover') {
@@ -300,6 +366,57 @@ export default function App() {
     >
       {/* Dedicated isolated WebGL canvas container (never touched by React re-renders) */}
       <div ref={canvasMountRef} className="absolute inset-0 w-full h-full" />
+
+      {/* V2 Non-Blocking Asset Loading Overlay */}
+      {v2Loading && !webglError && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-[#161311] px-6 text-center"
+        >
+          <div className="w-full max-w-sm space-y-5">
+            <div className="mx-auto h-28 w-28 rounded-full p-1.5 bg-[#FFF9ED] shadow-[0_12px_32px_rgba(0,0,0,0.5)] ring-4 ring-amber-400/80">
+              {!illustrationFailed ? (
+                <img
+                  src={lifeIllustrationUrl}
+                  alt="Ilustração da coelha Life"
+                  referrerPolicy="no-referrer"
+                  onError={() => setIllustrationFailed(true)}
+                  className="h-full w-full rounded-full object-cover"
+                />
+              ) : (
+                <div className="flex h-full w-full items-center justify-center rounded-full bg-amber-100 font-display text-2xl font-extrabold text-amber-900">
+                  Life
+                </div>
+              )}
+            </div>
+
+            <div>
+              <h1 className="font-display text-3xl font-extrabold tracking-tight text-white">
+                Life Runner <span className="text-amber-300">V2</span>
+              </h1>
+              <p className="mt-1 text-xs font-medium text-stone-400">
+                Carregando texturas, iluminação HDRI e modelos 3D
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <div className="h-3 w-full overflow-hidden rounded-full bg-white/10 border border-white/10 p-0.5">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-amber-500 via-amber-400 to-yellow-300 transition-[width] duration-200 ease-out"
+                  style={{ width: `${Math.max(4, Math.min(100, v2Loading.percent))}%` }}
+                />
+              </div>
+              <div className="flex items-center justify-between gap-3 text-xs">
+                <span className="truncate text-stone-300">{v2Loading.label}</span>
+                <span className="font-display font-bold text-amber-300 tabular-nums shrink-0">
+                  {v2Loading.percent}%
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Graceful fallback if WebGL is unavailable */}
       {webglError && (
@@ -448,7 +565,7 @@ export default function App() {
       )}
 
       {/* START SCREEN (with Life's custom illustration, title, audio controls & Help button) */}
-      {hud.phase === 'menu' && (
+      {hud.phase === 'menu' && !v2Loading && (
         <section className="absolute inset-0 z-20 flex flex-col justify-between px-5 pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] pointer-events-none">
           {/* Top Utility Bar (Help, Music, SFX) */}
           <div className="flex items-center justify-end gap-2">
@@ -516,6 +633,14 @@ export default function App() {
             >
               Life Runner
             </h1>
+            {gameVersion === 'v1' && (
+              <div
+                className="mt-1 text-xs font-bold uppercase tracking-widest text-amber-300"
+                style={{ textShadow: '0 2px 8px rgba(20, 14, 10, 0.7)' }}
+              >
+                Versão Original
+              </div>
+            )}
             <p
               className="mt-1.5 max-w-xs text-sm sm:text-base font-medium text-white/95"
               style={{ textShadow: '0 2px 10px rgba(20, 14, 10, 0.58)' }}
@@ -537,14 +662,29 @@ export default function App() {
                 </span>
               </div>
 
-              <button
-                type="button"
-                onClick={handleStartOrRestart}
-                className="flex w-full min-h-[52px] items-center justify-center gap-2.5 rounded-xl bg-amber-500 px-6 py-3.5 font-display text-lg font-bold text-[#1b140d] shadow-lg transition-all duration-150 hover:bg-amber-400 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 whitespace-nowrap"
-              >
-                <Play className="w-5 h-5 fill-current" aria-hidden="true" />
-                <span>Jogar</span>
-              </button>
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  onClick={handleStartOrRestart}
+                  className="flex w-full min-h-[52px] items-center justify-center gap-2.5 rounded-xl bg-amber-500 px-6 py-3.5 font-display text-lg font-bold text-[#1b140d] shadow-lg transition-all duration-150 hover:bg-amber-400 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 whitespace-nowrap"
+                >
+                  <Play className="w-5 h-5 fill-current" aria-hidden="true" />
+                  <span>Jogar</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleToggleVersion}
+                  className={`flex w-full min-h-[46px] items-center justify-center gap-2 rounded-xl border px-5 py-2.5 font-display text-sm font-bold transition-all duration-150 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 whitespace-nowrap ${
+                    gameVersion === 'v1'
+                      ? 'bg-white/10 border-amber-300/45 text-amber-200 hover:bg-white/16'
+                      : 'bg-white/8 border-white/15 text-stone-200 hover:bg-white/14'
+                  }`}
+                >
+                  <Sparkles className="w-4 h-4 text-amber-300 shrink-0" aria-hidden="true" />
+                  <span>{gameVersion === 'v2' ? 'Versão Original' : 'Voltar para V2'}</span>
+                </button>
+              </div>
 
               <p className="mt-3 text-center text-xs leading-relaxed text-stone-300">
                 Deslize para mover, pular ou abaixar · Toque na tela para pular

@@ -40,7 +40,7 @@ const LANE_WIDTH = 2.4;
 const START_SPEED = 16.0;
 const MAX_SPEED = 58.0;
 
-const JUMP_VELOCITY = 14.2;
+const JUMP_VELOCITY = 12.7;
 const GRAVITY = 36.5;
 const SLIDE_DURATION = 0.62;
 const EASTER_EGG_DURATION = 0.56;
