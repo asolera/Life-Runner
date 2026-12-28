@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { BiomeId } from '../game/types';
 import type { WorldMaterialLibrary } from '../game/worldModels';
 import { ensureAoUv, type V2ProceduralTextureSet } from './proceduralTextures';
@@ -11,7 +12,7 @@ import { ensureAoUv, type V2ProceduralTextureSet } from './proceduralTextures';
  *   1. Real-time GPU Wind Flutter / Breeze Wave vertex displacement
  *   2. Sunlit Subsurface Scattering (SSS) backlit translucency through leaves & pine needles
  * - Sculpted gnarled trunks (`LatheGeometry` with flared root buttresses) + forked primary limbs
- * - Layered multi-card botanical tree crowns, drooping tiered conifer pines & flowering shrubs
+ * - Pre-merged single-draw-call botanical tree crowns, drooping tiered conifer pines & flowering shrubs
  */
 
 export interface FoliageWindUniforms {
@@ -32,6 +33,11 @@ export interface V2FoliageLibrary {
   distantCanopyGeo: THREE.BufferGeometry;
 
   flaredTrunkGeo: THREE.BufferGeometry;
+  broadleafWoodGeo: THREE.BufferGeometry;
+  broadleafCrownGeo: THREE.BufferGeometry;
+  pineFoliageGeo: THREE.BufferGeometry;
+  shrubLeavesGeo: THREE.BufferGeometry;
+  shrubFlowersGeo: THREE.BufferGeometry;
   branchGeo: THREE.BufferGeometry;
   leafCardGeo: THREE.BufferGeometry;
   pineBoughGeo: THREE.BufferGeometry;
@@ -39,6 +45,26 @@ export interface V2FoliageLibrary {
   flowerGeo: THREE.BufferGeometry;
 
   dispose: () => void;
+}
+
+function mergeNormalizedGeos(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  const normalized = parts.map((src) => {
+    const g = src.index ? src.toNonIndexed() : src.clone();
+    ensureAoUv(g);
+    // Keep strictly uniform attributes so mergeGeometries always succeeds cleanly
+    for (const key of Object.keys(g.attributes)) {
+      if (key !== 'position' && key !== 'normal' && key !== 'uv' && key !== 'uv1') {
+        g.deleteAttribute(key);
+      }
+    }
+    return g;
+  });
+  const merged = mergeGeometries(normalized, false);
+  normalized.forEach((g) => g.dispose());
+  if (!merged) {
+    throw new Error('Failed to merge V2 foliage geometries');
+  }
+  return ensureAoUv(merged);
 }
 
 /**
@@ -573,8 +599,138 @@ export function createV2FoliageLibrary(
   const flowerGeo = ensureAoUv(new THREE.DodecahedronGeometry(0.11, 0));
   const distantCanopyGeo = createDistantCanopyCardGeometry();
 
+  // --- Pre-merged single-draw-call botanical assemblies (cuts tree draw calls by 8x-12x!) ---
+  const _m = new THREE.Matrix4();
+  const _p = new THREE.Vector3();
+  const _q = new THREE.Quaternion();
+  const _e = new THREE.Euler();
+  const _s = new THREE.Vector3();
+
+  // 1. Broadleaf wood (flared trunk + 4 forked primary limbs -> 1 draw call!)
+  const woodParts: THREE.BufferGeometry[] = [flaredTrunkGeo.clone()];
+  const limbAngles = [0.2, 1.85, 3.45, 5.05];
+  limbAngles.forEach((a, i) => {
+    const limb = branchGeo.clone();
+    _p.set(0, 1.85 + (i % 2) * 0.25, 0);
+    _e.set(0, a, 0.48 + (i % 2) * 0.14);
+    _q.setFromEuler(_e);
+    _s.set(1, 1, 1);
+    _m.compose(_p, _q, _s);
+    limb.applyMatrix4(_m);
+    woodParts.push(limb);
+  });
+  const broadleafWoodGeo = mergeNormalizedGeos(woodParts);
+  woodParts.forEach((g) => g.dispose());
+
+  // 2. Broadleaf botanical crown (all 16 layered cupped leaf cards -> 1 single draw call!)
+  const clusterRing: [number, number, number, number][] = [
+    [0.0, 3.85, 0.0, 1.15],
+    [0.92, 3.35, 0.25, 1.05],
+    [-0.95, 3.4, -0.2, 1.05],
+    [0.25, 3.45, 0.94, 1.02],
+    [-0.2, 3.32, -0.94, 1.04],
+    [0.72, 2.75, 0.68, 0.92],
+    [-0.74, 2.78, 0.62, 0.92],
+    [0.68, 2.8, -0.7, 0.92],
+    [-0.7, 2.72, -0.68, 0.9],
+    [0.52, 3.92, -0.45, 0.88],
+    [-0.5, 3.88, 0.46, 0.88],
+    [0.0, 2.85, 0.0, 0.98],
+  ];
+  const crownParts: THREE.BufferGeometry[] = [];
+  clusterRing.forEach(([cx, cy, cz, cs], idx) => {
+    const rotY = (idx * 1.17) % (Math.PI * 2);
+    const cardA = leafCardGeo.clone();
+    _p.set(cx, cy, cz);
+    _e.set(((idx % 3) - 1) * 0.34, rotY, ((idx % 2) - 0.5) * 0.25);
+    _q.setFromEuler(_e);
+    _s.set(cs, cs, cs);
+    _m.compose(_p, _q, _s);
+    cardA.applyMatrix4(_m);
+    crownParts.push(cardA);
+
+    if (idx < 4) {
+      const cardB = leafCardGeo.clone();
+      _p.set(cx * 0.85, cy - 0.12, cz * 0.85);
+      _e.set(0.32, rotY + Math.PI * 0.5, -0.18);
+      _q.setFromEuler(_e);
+      _s.set(cs * 0.92, cs * 0.92, cs * 0.92);
+      _m.compose(_p, _q, _s);
+      cardB.applyMatrix4(_m);
+      crownParts.push(cardB);
+    }
+  });
+  const broadleafCrownGeo = mergeNormalizedGeos(crownParts);
+  crownParts.forEach((g) => g.dispose());
+
+  // 3. Conifer pine foliage (all 21 drooping boughs + 2 crown spires -> 1 single draw call!)
+  const pineParts: THREE.BufferGeometry[] = [];
+  const tiers: [number, number, number][] = [
+    [1.55, 1.18, 6],
+    [2.45, 0.96, 6],
+    [3.3, 0.74, 5],
+    [4.05, 0.52, 4],
+  ];
+  tiers.forEach(([ty, bScale, count], tIdx) => {
+    const angleOffset = tIdx * 0.52;
+    for (let i = 0; i < count; i++) {
+      const a = angleOffset + (i / count) * Math.PI * 2;
+      const bough = pineBoughGeo.clone();
+      _p.set(0, ty, 0);
+      _e.set(0.22 + (3 - tIdx) * 0.06, a, 0);
+      _q.setFromEuler(_e);
+      _s.set(bScale, bScale, bScale);
+      _m.compose(_p, _q, _s);
+      bough.applyMatrix4(_m);
+      pineParts.push(bough);
+    }
+  });
+  for (let i = 0; i < 2; i++) {
+    const spire = leafCardGeo.clone();
+    _p.set(0, 4.7, 0);
+    _e.set(0, i * (Math.PI / 2), 0);
+    _q.setFromEuler(_e);
+    _s.set(0.45, 0.78, 0.45);
+    _m.compose(_p, _q, _s);
+    spire.applyMatrix4(_m);
+    pineParts.push(spire);
+  }
+  const pineFoliageGeo = mergeNormalizedGeos(pineParts);
+  pineParts.forEach((g) => g.dispose());
+
+  // 4. Shrub foliage cards & wildflowers (5 leaf cards -> 1 draw call; 6 blossoms -> 1 draw call)
+  const shrubLeafParts: THREE.BufferGeometry[] = [];
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2;
+    const card = leafCardGeo.clone();
+    _p.set(Math.cos(a) * 0.28, 0.56 + (i % 2) * 0.14, Math.sin(a) * 0.28);
+    _e.set(i % 2 === 0 ? 0.24 : -0.2, a + 0.6, 0.1);
+    _q.setFromEuler(_e);
+    _s.set(0.68, 0.68, 0.68);
+    _m.compose(_p, _q, _s);
+    card.applyMatrix4(_m);
+    shrubLeafParts.push(card);
+  }
+  const shrubLeavesGeo = mergeNormalizedGeos(shrubLeafParts);
+  shrubLeafParts.forEach((g) => g.dispose());
+
+  const shrubFlowerParts: THREE.BufferGeometry[] = [];
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2 + 0.3;
+    const bloom = flowerGeo.clone();
+    bloom.translate(Math.cos(a) * 0.62, 0.58 + (i % 3) * 0.18, Math.sin(a) * 0.58);
+    shrubFlowerParts.push(bloom);
+  }
+  const shrubFlowersGeo = mergeNormalizedGeos(shrubFlowerParts);
+  shrubFlowerParts.forEach((g) => g.dispose());
+
   geometries.push(
     flaredTrunkGeo,
+    broadleafWoodGeo,
+    broadleafCrownGeo,
+    pineFoliageGeo,
+    shrubLeavesGeo,
+    shrubFlowersGeo,
     branchGeo,
     leafCardGeo,
     pineBoughGeo,
@@ -593,6 +749,11 @@ export function createV2FoliageLibrary(
     distantCanopyMat,
     distantCanopyGeo,
     flaredTrunkGeo,
+    broadleafWoodGeo,
+    broadleafCrownGeo,
+    pineFoliageGeo,
+    shrubLeavesGeo,
+    shrubFlowersGeo,
     branchGeo,
     leafCardGeo,
     pineBoughGeo,
@@ -615,6 +776,7 @@ export function buildV2BroadleafTree(
   mats: WorldMaterialLibrary,
   variant: 'lush' | 'deep' | 'autumn',
   scale = 1.0,
+  castShadow = true,
 ): THREE.Group {
   const tree = new THREE.Group();
   const trunkMat = variant === 'lush' && Math.random() < 0.45 ? mats.barkLight : mats.barkDark;
@@ -631,67 +793,22 @@ export function buildV2BroadleafTree(
         ? mats.foliageDeep
         : mats.foliageBright;
 
-  // 1. Sculpted gnarled trunk with flared root buttresses
-  const trunk = new THREE.Mesh(foliage.flaredTrunkGeo, trunkMat);
-  trunk.castShadow = true;
-  trunk.receiveShadow = true;
-  tree.add(trunk);
+  // 1. Merged sculpted trunk + 4 forked primary limbs (1 draw call!)
+  const wood = new THREE.Mesh(foliage.broadleafWoodGeo, trunkMat);
+  wood.castShadow = castShadow;
+  wood.receiveShadow = castShadow;
+  tree.add(wood);
 
-  // 2. 4 forked primary limbs reaching into the crown
-  const limbAngles = [0.2, 1.85, 3.45, 5.05];
-  for (let i = 0; i < limbAngles.length; i++) {
-    const a = limbAngles[i];
-    const limb = new THREE.Mesh(foliage.branchGeo, trunkMat);
-    limb.position.set(0, 1.85 + (i % 2) * 0.25, 0);
-    limb.rotation.y = a;
-    limb.rotation.z = 0.48 + (i % 2) * 0.14;
-    limb.castShadow = true;
-    tree.add(limb);
-  }
-
-  // 3. Soft shaded interior crown core (gives volumetric depth so sunlight never leaks through empty center)
+  // 2. Solid interior volumetric core (casts soft PCF canopy shadow without costly alpha-test shadow pass!)
   const core = new THREE.Mesh(foliage.innerCrownGeo, innerMat);
   core.position.set(0, 3.15, 0);
   core.scale.set(1.25, 0.95, 1.25);
-  core.castShadow = true;
+  core.castShadow = castShadow;
   tree.add(core);
 
-  // 4. 16 layered botanical alpha-cutout leaf-cluster cards arranged organically around the branches
-  const clusterRing: [number, number, number, number][] = [
-    [0.0, 3.85, 0.0, 1.15],
-    [0.92, 3.35, 0.25, 1.05],
-    [-0.95, 3.4, -0.2, 1.05],
-    [0.25, 3.45, 0.94, 1.02],
-    [-0.2, 3.32, -0.94, 1.04],
-    [0.72, 2.75, 0.68, 0.92],
-    [-0.74, 2.78, 0.62, 0.92],
-    [0.68, 2.8, -0.7, 0.92],
-    [-0.7, 2.72, -0.68, 0.9],
-    [0.52, 3.92, -0.45, 0.88],
-    [-0.5, 3.88, 0.46, 0.88],
-    [0.0, 2.85, 0.0, 0.98],
-  ];
-
-  clusterRing.forEach(([cx, cy, cz, cs], idx) => {
-    const cardA = new THREE.Mesh(foliage.leafCardGeo, leafMat);
-    cardA.position.set(cx, cy, cz);
-    cardA.rotation.set(
-      (idx % 3 - 1) * 0.34,
-      (idx * 1.17) % (Math.PI * 2),
-      ((idx % 2) - 0.5) * 0.25,
-    );
-    cardA.scale.setScalar(cs);
-    cardA.castShadow = idx < 6;
-    tree.add(cardA);
-
-    if (idx < 4) {
-      const cardB = new THREE.Mesh(foliage.leafCardGeo, idx % 2 === 0 ? foliage.broadleafDeepMat : leafMat);
-      cardB.position.set(cx * 0.85, cy - 0.12, cz * 0.85);
-      cardB.rotation.set(0.32, cardA.rotation.y + Math.PI * 0.5, -0.18);
-      cardB.scale.setScalar(cs * 0.92);
-      tree.add(cardB);
-    }
-  });
+  // 3. Merged 16-card botanical alpha-cutout crown with GPU wind flutter & sunlit SSS (1 draw call!)
+  const crown = new THREE.Mesh(foliage.broadleafCrownGeo, leafMat);
+  tree.add(crown);
 
   tree.scale.setScalar(scale);
   return tree;
@@ -701,46 +818,20 @@ export function buildV2PineTree(
   foliage: V2FoliageLibrary,
   mats: WorldMaterialLibrary,
   scale = 1.0,
+  castShadow = true,
 ): THREE.Group {
   const pine = new THREE.Group();
 
-  // Tall flared evergreen trunk
+  // 1. Tall flared evergreen trunk (1 draw call)
   const trunk = new THREE.Mesh(foliage.flaredTrunkGeo, mats.barkDark);
   trunk.scale.set(0.9, 1.55, 0.9);
-  trunk.castShadow = true;
-  trunk.receiveShadow = true;
+  trunk.castShadow = castShadow;
+  trunk.receiveShadow = castShadow;
   pine.add(trunk);
 
-  // 4 lush tiered whorls of drooping feathered pine-needle boughs
-  const tiers: [number, number, number][] = [
-    [1.55, 1.18, 6], // [y, boughScale, count]
-    [2.45, 0.96, 6],
-    [3.3, 0.74, 5],
-    [4.05, 0.52, 4],
-  ];
-
-  tiers.forEach(([ty, bScale, count], tIdx) => {
-    const angleOffset = tIdx * 0.52;
-    for (let i = 0; i < count; i++) {
-      const a = angleOffset + (i / count) * Math.PI * 2;
-      const bough = new THREE.Mesh(foliage.pineBoughGeo, foliage.pineBoughMat);
-      bough.position.set(0, ty, 0);
-      bough.rotation.y = a;
-      bough.rotation.x = 0.22 + (3 - tIdx) * 0.06;
-      bough.scale.setScalar(bScale);
-      bough.castShadow = tIdx < 2;
-      pine.add(bough);
-    }
-  });
-
-  // Feathered pine spire leader at the very crown
-  for (let i = 0; i < 2; i++) {
-    const spire = new THREE.Mesh(foliage.leafCardGeo, foliage.pineBoughMat);
-    spire.position.set(0, 4.7, 0);
-    spire.rotation.y = i * (Math.PI / 2);
-    spire.scale.set(0.45, 0.78, 0.45);
-    pine.add(spire);
-  }
+  // 2. Merged 4-tier drooping feathered conifer pine boughs + spire crown (1 draw call!)
+  const boughs = new THREE.Mesh(foliage.pineFoliageGeo, foliage.pineBoughMat);
+  pine.add(boughs);
 
   pine.scale.setScalar(scale);
   return pine;
@@ -751,35 +842,23 @@ export function buildV2Shrub(
   mats: WorldMaterialLibrary,
   withFlowers: boolean,
   scale = 1.0,
+  castShadow = true,
 ): THREE.Group {
   const shrub = new THREE.Group();
 
   const core = new THREE.Mesh(foliage.innerCrownGeo, mats.foliageDeep);
   core.scale.set(0.75, 0.55, 0.75);
   core.position.y = 0.48;
-  core.castShadow = true;
+  core.castShadow = castShadow;
   shrub.add(core);
 
-  for (let i = 0; i < 5; i++) {
-    const a = (i / 5) * Math.PI * 2;
-    const card = new THREE.Mesh(
-      foliage.leafCardGeo,
-      i % 2 === 0 ? foliage.broadleafLushMat : foliage.broadleafDeepMat,
-    );
-    card.position.set(Math.cos(a) * 0.28, 0.56 + (i % 2) * 0.14, Math.sin(a) * 0.28);
-    card.rotation.set((i % 2 === 0 ? 0.24 : -0.2), a + 0.6, 0.1);
-    card.scale.setScalar(0.68);
-    shrub.add(card);
-  }
+  const leaves = new THREE.Mesh(foliage.shrubLeavesGeo, foliage.broadleafLushMat);
+  shrub.add(leaves);
 
   if (withFlowers) {
     const flowerMat = mats.flowerColors[Math.floor(Math.random() * mats.flowerColors.length)];
-    for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * Math.PI * 2 + 0.3;
-      const bloom = new THREE.Mesh(foliage.flowerGeo, flowerMat);
-      bloom.position.set(Math.cos(a) * 0.62, 0.58 + (i % 3) * 0.18, Math.sin(a) * 0.58);
-      shrub.add(bloom);
-    }
+    const blooms = new THREE.Mesh(foliage.shrubFlowersGeo, flowerMat);
+    shrub.add(blooms);
   }
 
   shrub.scale.setScalar(scale);
@@ -1027,11 +1106,11 @@ export function buildV2BackdropSceneryProp(
         }
       }
     } else if (r < 0.76) {
-      // Realistic urban park grove with botanical trees & street lamp
+      // Realistic urban park grove with botanical trees & street lamp (far backdrop -> no shadow casting)
       for (let i = 0; i < 2; i++) {
         const ox = i === 0 ? -1.4 : 1.5;
         const oz = i === 0 ? -1.4 : 1.5;
-        const tree = buildV2BroadleafTree(foliage, mats, i === 0 ? 'lush' : 'deep', 1.12);
+        const tree = buildV2BroadleafTree(foliage, mats, i === 0 ? 'lush' : 'deep', 1.12, false);
         tree.position.set(ox, 0, oz);
         group.add(tree);
       }
@@ -1076,7 +1155,7 @@ export function buildV2BackdropSceneryProp(
         [-0.2, 1.8, 1.05],
       ];
       offsets.forEach(([ox, oz, sc]) => {
-        const pine = buildV2PineTree(foliage, mats, sc);
+        const pine = buildV2PineTree(foliage, mats, sc, false);
         pine.position.set(ox, 0.4, oz);
         group.add(pine);
       });
@@ -1090,7 +1169,7 @@ export function buildV2BackdropSceneryProp(
         [-1.2, -1.6],
         [1.1, 1.2],
       ]) {
-        const oak = buildV2BroadleafTree(foliage, mats, Math.random() < 0.6 ? 'lush' : 'deep', 1.22);
+        const oak = buildV2BroadleafTree(foliage, mats, Math.random() < 0.6 ? 'lush' : 'deep', 1.22, false);
         oak.position.set(ox, 0.65, oz);
         group.add(oak);
       }
@@ -1113,7 +1192,7 @@ export function buildV2BackdropSceneryProp(
       win.position.set(-side * 2.24, 1.5, 0.4);
       group.add(win);
 
-      const pine = buildV2PineTree(foliage, mats, 1.15);
+      const pine = buildV2PineTree(foliage, mats, 1.15, false);
       pine.position.set(-side * 1.3, 0, -3.1);
       group.add(pine);
     }
@@ -1150,6 +1229,7 @@ export function buildV2BackdropSceneryProp(
         mats,
         Math.random() < 0.5 ? 'autumn' : 'lush',
         1.05,
+        false,
       );
       yardTree.position.set(-side * 1.5, 0, 3.5);
       group.add(yardTree);
@@ -1162,7 +1242,7 @@ export function buildV2BackdropSceneryProp(
       for (let i = 0; i < 2; i++) {
         const ox = i === 0 ? -1.1 : 1.5;
         const oz = i === 0 ? -1.5 : 1.4;
-        const tree = buildV2BroadleafTree(foliage, mats, i === 0 ? 'autumn' : 'lush', 1.1);
+        const tree = buildV2BroadleafTree(foliage, mats, i === 0 ? 'autumn' : 'lush', 1.1, false);
         tree.position.set(ox, 0.2, oz);
         group.add(tree);
       }

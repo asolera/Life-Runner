@@ -101,7 +101,7 @@ const LANE_WIDTH = 2.4;
 const START_SPEED = 16.0;
 const MAX_SPEED = 58.0;
 
-const JUMP_VELOCITY = 12.7;
+const JUMP_VELOCITY = 14.5;
 const GRAVITY = 36.5;
 const SLIDE_DURATION = 0.62;
 const EASTER_EGG_DURATION = 0.56;
@@ -241,6 +241,7 @@ export class GameEngineV2 {
   private boostPads: BoostPadEntity[] = [];
   private scenery: SceneryItem[] = [];
   private backdropScenery: SceneryItem[] = [];
+  private backdropGroup: THREE.Group;
   private particles: ParticleSlot[] = [];
   private pellets: BunnyPelletSlot[] = [];
   private rainSplashes: RainSplashSlot[] = [];
@@ -357,7 +358,12 @@ export class GameEngineV2 {
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.04;
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    const isDesktopViewport = window.innerWidth >= 1024;
+    renderer.setPixelRatio(
+      isSoftwareGl
+        ? 1
+        : Math.min(window.devicePixelRatio, isDesktopViewport ? 1.25 : 1.5),
+    );
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.localClippingEnabled = true;
@@ -511,18 +517,18 @@ export class GameEngineV2 {
     this.sunLight = new THREE.DirectionalLight(schoolPalette.sunColor.getHex(), 1.85);
     this.sunLight.position.set(-14, 24, 14);
     this.sunLight.castShadow = !this.isSoftwareGl;
-    this.sunLight.shadow.mapSize.width = 2048;
-    this.sunLight.shadow.mapSize.height = 2048;
+    this.sunLight.shadow.mapSize.width = 1024;
+    this.sunLight.shadow.mapSize.height = 1024;
     this.sunLight.shadow.camera.near = 2;
-    this.sunLight.shadow.camera.far = 75;
-    const d = 18;
+    this.sunLight.shadow.camera.far = 56;
+    const d = 15;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.0004;
+    this.sunLight.shadow.bias = -0.0005;
     this.sunLight.shadow.normalBias = 0.03;
-    this.sunLight.shadow.radius = 4.2;
+    this.sunLight.shadow.radius = 3.2;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
@@ -641,7 +647,9 @@ export class GameEngineV2 {
       this.postProcessor = new V2PostProcessor(this.renderer, this.scene, this.camera, initW, initH);
     }
 
-    // 12. Populate initial scenic corridor + wide backdrop
+    // 12. Populate initial scenic corridor + wide backdrop (grouped so planar reflection skips off-road backdrop!)
+    this.backdropGroup = new THREE.Group();
+    this.scene.add(this.backdropGroup);
     this.populateInitialScenery();
 
     // 13. Resize & WebGL context lifecycle
@@ -967,7 +975,7 @@ export class GameEngineV2 {
 
     this.applyBiomeVisuals(0, 0);
     this.instanceScatter.resetBiome('school');
-    this.instanceScatter.update(0, this.idleTime, 0, 0, 'school');
+    this.instanceScatter.update(0, this.idleTime, 0, 0, 'school', true);
     this.populateInitialScenery();
   }
 
@@ -984,7 +992,7 @@ export class GameEngineV2 {
     for (const item of this.scenery) this.scene.remove(item.group);
     this.scenery = [];
 
-    for (const item of this.backdropScenery) this.scene.remove(item.group);
+    for (const item of this.backdropScenery) this.backdropGroup.remove(item.group);
     this.backdropScenery = [];
   }
 
@@ -1098,10 +1106,10 @@ export class GameEngineV2 {
       prop.position.set(baseX, 0, propZ);
       this.applyCurveToObject(prop, baseX, propZ);
       prop.scale.setScalar(0.9 + Math.random() * 0.24);
-      this.scene.add(prop);
+      this.backdropGroup.add(prop);
       this.backdropScenery.push({ group: prop, baseX, z: propZ });
 
-      if (Math.random() < 0.58) {
+      if (Math.random() < 0.42) {
         const farProp = buildV2BackdropSceneryProp(biome, side, this.materials, this.foliageLib);
         prepareV2Group(farProp, this.materials);
         const farX = side * (22.0 + Math.random() * 6.0);
@@ -1109,7 +1117,7 @@ export class GameEngineV2 {
         farProp.position.set(farX, 0, farZ);
         this.applyCurveToObject(farProp, farX, farZ);
         farProp.scale.setScalar(1.0 + Math.random() * 0.3);
-        this.scene.add(farProp);
+        this.backdropGroup.add(farProp);
         this.backdropScenery.push({ group: farProp, baseX: farX, z: farZ });
       }
     });
@@ -2130,7 +2138,7 @@ export class GameEngineV2 {
       b.group.position.z = b.z;
       this.applyCurveToObject(b.group, b.baseX, b.z);
       if (b.z > 20) {
-        this.scene.remove(b.group);
+        this.backdropGroup.remove(b.group);
         this.backdropScenery.splice(i, 1);
       }
     }
@@ -2413,6 +2421,12 @@ export class GameEngineV2 {
   private handleResize(): void {
     const width = Math.max(1, this.container.clientWidth);
     const height = Math.max(1, this.container.clientHeight);
+    const isDesktopViewport = width >= 1024;
+    this.renderer.setPixelRatio(
+      this.isSoftwareGl
+        ? 1
+        : Math.min(window.devicePixelRatio, isDesktopViewport ? 1.25 : 1.5),
+    );
     this.camera.aspect = width / height;
     const baseFov = this.camera.aspect < 0.7 ? 66 : this.camera.aspect < 1.0 ? 60 : 54;
     this.camera.fov = baseFov;
@@ -2471,10 +2485,15 @@ export class GameEngineV2 {
     if (this.isSoftwareGl) {
       this.renderer.render(this.scene, this.camera);
     } else {
-      // 1. Planar Road Reflection Pass (mirrors scene across y = 0 onto road reflection target)
+      // 1. Planar Road Reflection Pass (mirrors corridor, cars, player & sky across y = 0;
+      //    hides off-road grass/backdrop/motes/shafts that never appear in the narrow road reflection!)
       this.planarReflection.renderReflection(this.renderer, this.scene, this.camera, [
         this.roadMesh,
         this.player.contactShadow,
+        this.instanceScatter.group,
+        this.backdropGroup,
+        this.atmosphericMotes.points,
+        this.godRays.group,
       ]);
 
       // 2. Main Scene + Bloom Light Scattering + Velocity Motion Blur + Filmic Color Correction

@@ -61,15 +61,13 @@ const CinematicMotionAndColorShader = {
       float blurAmt = uMotionBlur * edgeMask;
 
       vec3 col = texture2D(tDiffuse, vUv).rgb;
-      if (blurAmt > 0.0005) {
-        vec2 stepVec = toEdge * blurAmt * 0.24;
-        vec3 acc = col * 0.26;
-        acc += texture2D(tDiffuse, clamp(vUv - stepVec * 0.35, 0.001, 0.999)).rgb * 0.22;
-        acc += texture2D(tDiffuse, clamp(vUv - stepVec * 0.72, 0.001, 0.999)).rgb * 0.18;
-        acc += texture2D(tDiffuse, clamp(vUv - stepVec * 1.15, 0.001, 0.999)).rgb * 0.14;
-        acc += texture2D(tDiffuse, clamp(vUv - stepVec * 1.60, 0.001, 0.999)).rgb * 0.10;
-        acc += texture2D(tDiffuse, clamp(vUv - stepVec * 2.10, 0.001, 0.999)).rgb * 0.06;
-        acc += texture2D(tDiffuse, clamp(vUv - stepVec * 2.65, 0.001, 0.999)).rgb * 0.04;
+      if (blurAmt > 0.001) {
+        vec2 stepVec = toEdge * blurAmt * 0.25;
+        vec3 acc = col * 0.32;
+        acc += texture2D(tDiffuse, clamp(vUv - stepVec * 0.55, 0.001, 0.999)).rgb * 0.26;
+        acc += texture2D(tDiffuse, clamp(vUv - stepVec * 1.15, 0.001, 0.999)).rgb * 0.20;
+        acc += texture2D(tDiffuse, clamp(vUv - stepVec * 1.80, 0.001, 0.999)).rgb * 0.13;
+        acc += texture2D(tDiffuse, clamp(vUv - stepVec * 2.50, 0.001, 0.999)).rgb * 0.09;
         col = acc;
       }
 
@@ -128,9 +126,9 @@ export class V2PostProcessor {
     this.composer = new EffectComposer(renderer);
     this.composer.addPass(new RenderPass(scene, camera));
 
-    // Half-resolution soft bloom for luminous light scattering around bright sources
+    // Compact 0.35x soft bloom for luminous light scattering at half the GPU fragment cost
     this.bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(Math.max(1, Math.floor(width * 0.5)), Math.max(1, Math.floor(height * 0.5))),
+      new THREE.Vector2(Math.max(1, Math.floor(width * 0.35)), Math.max(1, Math.floor(height * 0.35))),
       0.34, // strength
       0.58, // radius
       0.78, // threshold
@@ -145,8 +143,8 @@ export class V2PostProcessor {
   public setSize(width: number, height: number): void {
     this.composer.setSize(width, height);
     this.bloomPass.resolution.set(
-      Math.max(1, Math.floor(width * 0.5)),
-      Math.max(1, Math.floor(height * 0.5)),
+      Math.max(1, Math.floor(width * 0.35)),
+      Math.max(1, Math.floor(height * 0.35)),
     );
   }
 

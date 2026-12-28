@@ -134,15 +134,15 @@ export class V2InstanceScatterSystem {
   constructor(v2Tex: V2ProceduralTextureSet, foliage: V2FoliageLibrary) {
     this.group = new THREE.Group();
 
-    // 1. Lush Multi-Blade Grass Clumps (420 instances using foliage.grassCardMat with SSS & GPU wind!)
+    // 1. Lush Multi-Blade Grass Clumps (300 instances using foliage.grassCardMat with SSS & GPU wind!)
     const grassGeo = createCrossedGrassClumpGeometry();
     this.geometries.push(grassGeo);
 
-    this.grassMesh = new THREE.InstancedMesh(grassGeo, foliage.grassCardMat, 420);
+    this.grassMesh = new THREE.InstancedMesh(grassGeo, foliage.grassCardMat, 300);
     this.grassMesh.receiveShadow = true;
     this.grassMesh.frustumCulled = false;
 
-    // 2. Roadside Pebbles & Cobbles (180 instances)
+    // 2. Roadside Pebbles & Cobbles (120 instances)
     const pebbleGeo = ensureAoUv(new THREE.DodecahedronGeometry(0.14, 0));
     const pebbleMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
@@ -156,12 +156,12 @@ export class V2InstanceScatterSystem {
     this.geometries.push(pebbleGeo);
     this.materials.push(pebbleMat);
 
-    this.pebbleMesh = new THREE.InstancedMesh(pebbleGeo, pebbleMat, 180);
+    this.pebbleMesh = new THREE.InstancedMesh(pebbleGeo, pebbleMat, 120);
     this.pebbleMesh.castShadow = false;
     this.pebbleMesh.receiveShadow = true;
     this.pebbleMesh.frustumCulled = false;
 
-    // 3. Fallen Leaves & Petals (160 instances)
+    // 3. Fallen Leaves & Petals (100 instances)
     const leafGeo = ensureAoUv(new THREE.PlaneGeometry(0.24, 0.16));
     leafGeo.rotateX(-Math.PI / 2);
     const leafMat = new THREE.MeshStandardMaterial({
@@ -176,11 +176,11 @@ export class V2InstanceScatterSystem {
     this.geometries.push(leafGeo);
     this.materials.push(leafMat);
 
-    this.leafMesh = new THREE.InstancedMesh(leafGeo, leafMat, 160);
+    this.leafMesh = new THREE.InstancedMesh(leafGeo, leafMat, 100);
     this.leafMesh.receiveShadow = true;
     this.leafMesh.frustumCulled = false;
 
-    // 4. Distant Horizon Botanical Grove Trees (120 flared trunks + 120 layered botanical leaf canopies!)
+    // 4. Distant Horizon Botanical Grove Trees (84 flared trunks + 84 layered botanical leaf canopies!)
     const trunkMat = new THREE.MeshStandardMaterial({
       color: 0x6b4b2e,
       map: v2Tex.bark.albedoDetail,
@@ -191,12 +191,12 @@ export class V2InstanceScatterSystem {
     });
     this.materials.push(trunkMat);
 
-    this.groveTrunkMesh = new THREE.InstancedMesh(foliage.flaredTrunkGeo, trunkMat, 120);
+    this.groveTrunkMesh = new THREE.InstancedMesh(foliage.flaredTrunkGeo, trunkMat, 84);
     this.groveTrunkMesh.frustumCulled = false;
     this.groveCanopyMesh = new THREE.InstancedMesh(
       foliage.distantCanopyGeo,
       foliage.distantCanopyMat,
-      120,
+      84,
     );
     this.groveCanopyMesh.frustumCulled = false;
 
@@ -212,13 +212,13 @@ export class V2InstanceScatterSystem {
   }
 
   private seedAll(initialBiome: BiomeId): void {
-    // Seed 420 dense lush grass clumps along road verges, curb seams & rolling side meadows
-    for (let i = 0; i < 420; i++) {
+    // Seed 300 dense lush grass clumps along road verges, curb seams & rolling side meadows
+    for (let i = 0; i < 300; i++) {
       const side = i % 2 === 0 ? -1 : 1;
       const distFromEdge = Math.pow(Math.random(), 1.45) * 14.5;
       const baseX = side * (4.3 + distFromEdge);
       const z = FRONT_Z - Math.random() * SPAN_Z;
-      const s = 0.78 + Math.random() * 0.85;
+      const s = 0.82 + Math.random() * 0.88;
       this.grassData.push({
         baseX,
         z,
@@ -235,7 +235,7 @@ export class V2InstanceScatterSystem {
     }
 
     // Seed pebbles hugging the curb seam & verge edges
-    for (let i = 0; i < 180; i++) {
+    for (let i = 0; i < 120; i++) {
       const side = i % 2 === 0 ? -1 : 1;
       const onRoadEdge = Math.random() < 0.35;
       const baseX = onRoadEdge
@@ -259,7 +259,7 @@ export class V2InstanceScatterSystem {
     }
 
     // Seed scattered leaves & petals along shoulders and sidewalks
-    for (let i = 0; i < 160; i++) {
+    for (let i = 0; i < 100; i++) {
       const side = i % 2 === 0 ? -1 : 1;
       const baseX = side * (3.45 + Math.random() * 7.5);
       const z = FRONT_Z - Math.random() * SPAN_Z;
@@ -280,11 +280,11 @@ export class V2InstanceScatterSystem {
     }
 
     // Seed outer horizon instanced botanical grove trees (x = ±16..42)
-    for (let i = 0; i < 120; i++) {
+    for (let i = 0; i < 84; i++) {
       const side = i % 2 === 0 ? -1 : 1;
       const baseX = side * (16.5 + Math.random() * 25.0);
       const z = FRONT_Z - Math.random() * SPAN_Z;
-      const s = 0.85 + Math.random() * 0.88;
+      const s = 0.88 + Math.random() * 0.9;
       this.groveData.push({
         baseX,
         z,
@@ -301,7 +301,7 @@ export class V2InstanceScatterSystem {
     }
 
     this.markColorsDirty();
-    this.update(0, 0, 0, 0, initialBiome);
+    this.update(0, 0, 0, 0, initialBiome, true);
   }
 
   private assignColor(mesh: THREE.InstancedMesh, idx: number, palette: number[]): void {
@@ -339,8 +339,11 @@ export class V2InstanceScatterSystem {
     forwardSpeed: number,
     curveAmount: number,
     currentBiome: BiomeId,
+    force = false,
   ): void {
     const dz = forwardSpeed * dt;
+    // When stationary in menu idle, GPU shaders still animate grass/canopy wind smoothly — skip CPU matrix churn!
+    if (!force && dz === 0) return;
     let grassColorDirty = false;
     let leafColorDirty = false;
     let groveColorDirty = false;

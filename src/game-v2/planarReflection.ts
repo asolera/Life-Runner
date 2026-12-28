@@ -28,12 +28,13 @@ export class PlanarRoadReflection {
   private textureMatrix = new THREE.Matrix4();
   private material: THREE.ShaderMaterial;
   private enabled: boolean;
+  private frameCounter = 0;
 
   constructor(puddleMask: THREE.DataTexture, enabled: boolean) {
     this.enabled = enabled;
 
-    // Half-res reflection RT keeps mobile & desktop 60fps smooth while looking crisp on wet asphalt
-    this.renderTarget = new THREE.WebGLRenderTarget(512, 512, {
+    // Compact reflection RT keeps desktop & mobile 60fps silky smooth while looking crisp on rippled asphalt
+    this.renderTarget = new THREE.WebGLRenderTarget(384, 384, {
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
       format: THREE.RGBAFormat,
@@ -154,10 +155,11 @@ export class PlanarRoadReflection {
   }
 
   public setSize(width: number, height: number): void {
-    const scale = 0.45;
-    const rw = Math.max(128, Math.min(640, Math.floor(width * scale)));
-    const rh = Math.max(128, Math.min(640, Math.floor(height * scale)));
+    const scale = 0.34;
+    const rw = Math.max(128, Math.min(384, Math.floor(width * scale)));
+    const rh = Math.max(128, Math.min(384, Math.floor(height * scale)));
     this.renderTarget.setSize(rw, rh);
+    this.frameCounter = 0;
   }
 
   public updateUniforms(
@@ -189,6 +191,12 @@ export class PlanarRoadReflection {
     objectsToHide: THREE.Object3D[],
   ): void {
     if (!this.enabled) return;
+
+    // Refresh mirrored reflection every 2nd frame (30Hz on 60Hz display) — indistinguishable on rippled asphalt
+    // while cutting reflection pass GPU overhead in half!
+    const shouldRender = this.frameCounter % 2 === 0;
+    this.frameCounter++;
+    if (!shouldRender) return;
 
     // 1. Mirror main camera across horizontal road plane y = 0
     this.reflectCamera.fov = mainCamera.fov;
