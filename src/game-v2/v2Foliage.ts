@@ -47,8 +47,12 @@ export interface V2FoliageLibrary {
   broadleafArchetypes: GeneratedFractalTreeGeometries[];
   pineArchetypes: GeneratedFractalTreeGeometries[];
   flaredTrunkGeo: THREE.BufferGeometry;
+  shrubWoodGeo: THREE.BufferGeometry;
   shrubLeavesGeo: THREE.BufferGeometry;
   shrubFlowersGeo: THREE.BufferGeometry;
+  forestFernGeo: THREE.BufferGeometry;
+  forestKnollGeo: THREE.BufferGeometry;
+  forestBoulderGeo: THREE.BufferGeometry;
   leafCardGeo: THREE.BufferGeometry;
   pineBoughGeo: THREE.BufferGeometry;
   innerCrownGeo: THREE.BufferGeometry;
@@ -578,21 +582,56 @@ export function createV2FoliageLibrary(
   const distantWoodGeo = distantLod.woodGeo;
   const distantCanopyGeo = distantLod.leafGeo;
 
-  // Merged shrub foliage cards & wildflowers (5 leaf cards -> 1 draw call; 6 blossoms -> 1 draw call)
+  // --- Pre-sculpted Woody Botanical Shrubs, Woodland Fern Rosettes, Organic Terrain Knolls & Boulders ---
   const _m = new THREE.Matrix4();
   const _p = new THREE.Vector3();
   const _q = new THREE.Quaternion();
   const _e = new THREE.Euler();
   const _s = new THREE.Vector3();
 
+  // 1. Woody branching shrub skeleton (6 radiating gnarled woody stems from root crown y=0)
+  const shrubWoodParts: THREE.BufferGeometry[] = [];
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2 + (i % 2) * 0.25;
+    const reach = 0.42 + (i % 3) * 0.1;
+    const h = 0.52 + (i % 2) * 0.18;
+    const curve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, -0.02, 0),
+      new THREE.Vector3(Math.cos(a) * reach * 0.48, h * 0.56, Math.sin(a) * reach * 0.48),
+      new THREE.Vector3(Math.cos(a + 0.14) * reach, h, Math.sin(a + 0.14) * reach),
+    ]);
+    shrubWoodParts.push(new THREE.TubeGeometry(curve, 6, 0.032, 5, false));
+  }
+  const shrubWoodGeo = mergeNormalizedGeos(shrubWoodParts);
+  shrubWoodParts.forEach((g) => g.dispose());
+
+  // 2. Lush 14-cluster organic crossed botanical leaf canopy (zero oval core sphere!)
   const shrubLeafParts: THREE.BufferGeometry[] = [];
-  for (let i = 0; i < 5; i++) {
-    const a = (i / 5) * Math.PI * 2;
+  const shrubClusterSpecs: [number, number, number, number, number, number, number][] = [
+    // Lower spreading perimeter ring (7 clusters hugging soil & arching outward)
+    [0.44, 0.36, 0.06, 0.34, 0.15, 0.1, 0.56],
+    [0.24, 0.34, 0.4, 0.28, 1.05, -0.12, 0.58],
+    [-0.22, 0.38, 0.42, -0.32, 1.95, 0.14, 0.54],
+    [-0.45, 0.35, 0.05, 0.26, 2.95, -0.1, 0.58],
+    [-0.28, 0.37, -0.38, -0.28, 3.85, 0.12, 0.55],
+    [0.18, 0.34, -0.42, 0.3, 4.75, -0.14, 0.57],
+    [0.4, 0.39, -0.24, -0.24, 5.55, 0.08, 0.52],
+    // Mid-upper lush domed irregular crown (5 clusters)
+    [0.24, 0.66, 0.16, 0.18, 0.65, 0.14, 0.56],
+    [-0.22, 0.68, 0.18, -0.22, 2.05, -0.1, 0.55],
+    [-0.26, 0.64, -0.18, 0.2, 3.45, 0.12, 0.54],
+    [0.2, 0.69, -0.2, -0.18, 4.85, -0.12, 0.56],
+    [0.02, 0.78, 0.02, 0.14, 1.2, 0.16, 0.52],
+    // Crossed perpendicular inner volume cards for rich 3D parallax from every camera angle
+    [0.0, 0.52, 0.04, 0.1, 0.4, 0.06, 0.62],
+    [0.02, 0.54, -0.02, -0.12, 1.95, -0.08, 0.6],
+  ];
+  for (const [x, y, z, rx, ry, rz, sc] of shrubClusterSpecs) {
     const card = leafCardGeo.clone();
-    _p.set(Math.cos(a) * 0.28, 0.56 + (i % 2) * 0.14, Math.sin(a) * 0.28);
-    _e.set(i % 2 === 0 ? 0.24 : -0.2, a + 0.6, 0.1);
+    _p.set(x, y, z);
+    _e.set(rx, ry, rz);
     _q.setFromEuler(_e);
-    _s.set(0.68, 0.68, 0.68);
+    _s.set(sc, sc, sc);
     _m.compose(_p, _q, _s);
     card.applyMatrix4(_m);
     shrubLeafParts.push(card);
@@ -600,15 +639,139 @@ export function createV2FoliageLibrary(
   const shrubLeavesGeo = mergeNormalizedGeos(shrubLeafParts);
   shrubLeafParts.forEach((g) => g.dispose());
 
+  // 3. Sculpted 5-petal cupped blossoms nestled in outer shrub foliage (zero dodecahedron lumps!)
+  const makePetalBlossom = (): THREE.BufferGeometry => {
+    const bParts: THREE.BufferGeometry[] = [];
+    const petalProto = new THREE.SphereGeometry(0.055, 6, 5);
+    petalProto.scale(1.15, 0.35, 0.72);
+    for (let p = 0; p < 5; p++) {
+      const a = (p / 5) * Math.PI * 2;
+      const g = petalProto.clone();
+      g.translate(0.055, 0.012, 0);
+      g.rotateZ(0.24);
+      g.rotateY(a);
+      bParts.push(g);
+    }
+    petalProto.dispose();
+    const merged = mergeNormalizedGeos(bParts);
+    bParts.forEach((g) => g.dispose());
+    return merged;
+  };
+  const singleBlossom = makePetalBlossom();
   const shrubFlowerParts: THREE.BufferGeometry[] = [];
-  for (let i = 0; i < 6; i++) {
-    const a = (i / 6) * Math.PI * 2 + 0.3;
-    const bloom = flowerGeo.clone();
-    bloom.translate(Math.cos(a) * 0.62, 0.58 + (i % 3) * 0.18, Math.sin(a) * 0.58);
-    shrubFlowerParts.push(bloom);
+  const bloomSpots: [number, number, number, number, number][] = [
+    [0.54, 0.58, 0.24, 0.35, 0.4],
+    [-0.5, 0.64, 0.3, -0.3, 1.6],
+    [0.14, 0.88, 0.36, 0.42, 2.7],
+    [-0.38, 0.74, -0.4, -0.35, 3.8],
+    [0.48, 0.66, -0.34, 0.32, 4.9],
+    [-0.08, 0.94, -0.18, -0.22, 5.7],
+    [0.28, 0.48, 0.52, 0.48, 0.9],
+  ];
+  for (const [bx, by, bz, rx, ry] of bloomSpots) {
+    const b = singleBlossom.clone();
+    _p.set(bx, by, bz);
+    _e.set(rx, ry, 0);
+    _q.setFromEuler(_e);
+    _s.set(1, 1, 1);
+    _m.compose(_p, _q, _s);
+    b.applyMatrix4(_m);
+    shrubFlowerParts.push(b);
   }
   const shrubFlowersGeo = mergeNormalizedGeos(shrubFlowerParts);
   shrubFlowerParts.forEach((g) => g.dispose());
+  singleBlossom.dispose();
+
+  // 4. Sculpted Woodland Fern Rosette (9 arching V-ribbed botanical fern fronds!)
+  const fernParts: THREE.BufferGeometry[] = [];
+  for (let f = 0; f < 9; f++) {
+    const isInner = f >= 6;
+    const angle = (f / (isInner ? 3 : 6)) * Math.PI * 2 + (isInner ? 0.5 : 0);
+    const len = isInner ? 0.78 : 1.08 + (f % 2) * 0.16;
+    const maxW = isInner ? 0.18 : 0.23;
+    const segs = 6;
+    const fPos: number[] = [];
+    const fUv: number[] = [];
+    const fIdx: number[] = [];
+    for (let s = 0; s <= segs; s++) {
+      const t = s / segs;
+      const w = maxW * Math.sin(Math.pow(t, 0.55) * Math.PI);
+      const outR = t * len;
+      const archY = Math.sin(t * Math.PI * 0.78) * (isInner ? 0.56 : 0.46) - t * t * 0.14 + 0.04;
+      const crease = w * 0.24;
+      fPos.push(-w, archY + crease, outR, 0, archY, outR, w, archY + crease, outR);
+      fUv.push(0, t, 0.5, t, 1, t);
+    }
+    for (let s = 0; s < segs; s++) {
+      const r0 = s * 3;
+      const r1 = (s + 1) * 3;
+      fIdx.push(r0, r0 + 1, r1, r0 + 1, r1 + 1, r1);
+      fIdx.push(r0 + 1, r0 + 2, r1 + 1, r0 + 2, r1 + 2, r1 + 1);
+    }
+    const frond = new THREE.BufferGeometry();
+    frond.setAttribute('position', new THREE.Float32BufferAttribute(fPos, 3));
+    frond.setAttribute('uv', new THREE.Float32BufferAttribute(fUv, 2));
+    frond.setIndex(fIdx);
+    frond.rotateY(angle);
+    frond.computeVertexNormals();
+    fernParts.push(frond);
+  }
+  const forestFernGeo = mergeNormalizedGeos(fernParts);
+  fernParts.forEach((g) => g.dispose());
+
+  // 5. Flat-skirted organic mossy terrain knoll (replaces giant green alien SphereGeometry ovals!)
+  const knollGeo = new THREE.PlaneGeometry(11.5, 11.5, 18, 18);
+  knollGeo.rotateX(-Math.PI / 2);
+  {
+    const kPos = knollGeo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < kPos.count; i++) {
+      const x = kPos.getX(i);
+      const z = kPos.getZ(i);
+      const dist = Math.sqrt(x * x + z * z) / 5.4;
+      if (dist >= 1.0) {
+        kPos.setY(i, -0.08);
+      } else {
+        // Smooth cosine bell tapering gently to ground level + subtle natural ridge noise
+        const bell = Math.pow(Math.cos(dist * Math.PI * 0.5), 1.85);
+        const ridge =
+          Math.sin(x * 0.65 + z * 0.45) * 0.22 +
+          Math.cos(x * 1.15 - z * 0.95) * 0.12 +
+          Math.sin(x * 0.35 - z * 0.7) * 0.16;
+        const h = Math.max(-0.06, bell * (1.25 + ridge) - 0.05 * (1 - bell));
+        kPos.setY(i, h);
+      }
+    }
+    kPos.needsUpdate = true;
+    knollGeo.computeVertexNormals();
+  }
+  const forestKnollGeo = ensureAoUv(knollGeo);
+
+  // 6. Sculpted multi-octave stratified woodland boulder (replaces blocky DodecahedronGeometry)
+  const forestBoulderGeo = ensureAoUv(new THREE.IcosahedronGeometry(0.95, 2));
+  {
+    const bPos = forestBoulderGeo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < bPos.count; i++) {
+      let x = bPos.getX(i);
+      let y = bPos.getY(i);
+      let z = bPos.getZ(i);
+      const len = Math.sqrt(x * x + y * y + z * z) || 1;
+      const nx = x / len;
+      const ny = y / len;
+      const nz = z / len;
+      const disp =
+        Math.sin(nx * 4.2 + nz * 3.1) * 0.14 +
+        Math.cos(ny * 5.6 - nx * 2.9) * 0.09 +
+        Math.sin((nx + ny + nz) * 7.4) * 0.05;
+      const sc = 1 + disp;
+      x *= sc * 1.18;
+      y = (ny < -0.25 ? y * 0.42 : y * 0.72) * sc;
+      z *= sc * 0.96;
+      bPos.setXYZ(i, x, y + 0.36, z);
+    }
+    bPos.needsUpdate = true;
+    forestBoulderGeo.computeVertexNormals();
+  }
+
   flowerGeo.dispose();
   branchGeo.dispose();
 
@@ -621,8 +784,12 @@ export function createV2FoliageLibrary(
 
   geometries.push(
     flaredTrunkGeo,
+    shrubWoodGeo,
     shrubLeavesGeo,
     shrubFlowersGeo,
+    forestFernGeo,
+    forestKnollGeo,
+    forestBoulderGeo,
     leafCardGeo,
     pineBoughGeo,
     innerCrownGeo,
@@ -643,8 +810,12 @@ export function createV2FoliageLibrary(
     broadleafArchetypes,
     pineArchetypes,
     flaredTrunkGeo,
+    shrubWoodGeo,
     shrubLeavesGeo,
     shrubFlowersGeo,
+    forestFernGeo,
+    forestKnollGeo,
+    forestBoulderGeo,
     leafCardGeo,
     pineBoughGeo,
     innerCrownGeo,
@@ -728,13 +899,15 @@ export function buildV2Shrub(
 ): THREE.Group {
   const shrub = new THREE.Group();
 
-  const core = new THREE.Mesh(foliage.innerCrownGeo, mats.foliageDeep);
-  core.scale.set(0.75, 0.55, 0.75);
-  core.position.y = 0.48;
-  core.castShadow = castShadow;
-  shrub.add(core);
+  // Branched woody shrub stems anchored in soil (no oval ball core!)
+  const stems = new THREE.Mesh(foliage.shrubWoodGeo, mats.barkDark);
+  stems.castShadow = castShadow;
+  stems.receiveShadow = castShadow;
+  shrub.add(stems);
 
-  const leaves = new THREE.Mesh(foliage.shrubLeavesGeo, foliage.broadleafLushMat);
+  // Lush 14-cluster feathered botanical foliage canopy w/ GPU wind & SSS
+  const leafMat = Math.random() < 0.35 ? foliage.broadleafDeepMat : foliage.broadleafLushMat;
+  const leaves = new THREE.Mesh(foliage.shrubLeavesGeo, leafMat);
   shrub.add(leaves);
 
   if (withFlowers) {
@@ -743,6 +916,7 @@ export function buildV2Shrub(
     shrub.add(blooms);
   }
 
+  shrub.rotation.y = Math.random() * Math.PI * 2;
   shrub.scale.setScalar(scale);
   return shrub;
 }
@@ -858,12 +1032,18 @@ export function buildV2SceneryProp(
       shrub.position.set(-side * 0.35, 0, 0.4);
       group.add(shrub);
     } else {
-      // Lush flowering woodland bush + mossy boulder
-      const bush = buildV2Shrub(foliage, mats, true, 1.12);
+      // Lush flowering woody shrub + arching woodland fern rosette + sculpted mossy boulder
+      const bush = buildV2Shrub(foliage, mats, true, 1.05);
       group.add(bush);
-      const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.45, 1), mats.stone);
-      rock.scale.set(1.2, 0.7, 1.0);
-      rock.position.set(-side * 0.55, 0.24, -0.85);
+      const fern = new THREE.Mesh(foliage.forestFernGeo, mats.foliageDeep);
+      fern.position.set(side * 0.55, 0, 0.78);
+      fern.rotation.y = Math.random() * Math.PI * 2;
+      fern.scale.setScalar(0.82);
+      group.add(fern);
+      const rock = new THREE.Mesh(foliage.forestBoulderGeo, mats.stone);
+      rock.scale.setScalar(0.55);
+      rock.position.set(-side * 0.58, 0, -0.88);
+      rock.rotation.y = Math.random() * Math.PI * 2;
       group.add(rock);
     }
   } else {
@@ -1017,10 +1197,12 @@ export function buildV2BackdropSceneryProp(
     }
   } else if (biome === 'forest') {
     if (r < 0.5) {
-      const mound = new THREE.Mesh(new THREE.SphereGeometry(3.8, 12, 8), mats.hillGrass);
-      mound.scale.set(1.3, 0.42, 1.4);
-      mound.position.set(0, 0.3, 0);
-      group.add(mound);
+      // Flat-skirted organic mossy woodland knoll + pines + fern undergrowth (zero oval spheres!)
+      const knoll = new THREE.Mesh(foliage.forestKnollGeo, mats.hillGrass);
+      knoll.scale.set(1.05, 0.85, 1.15);
+      knoll.rotation.y = Math.random() * Math.PI * 2;
+      knoll.receiveShadow = true;
+      group.add(knoll);
 
       const offsets: [number, number, number][] = [
         [-1.7, -1.3, 1.15],
@@ -1029,28 +1211,41 @@ export function buildV2BackdropSceneryProp(
       ];
       offsets.forEach(([ox, oz, sc]) => {
         const pine = buildV2PineTree(foliage, mats, sc, false);
-        pine.position.set(ox, 0.4, oz);
+        pine.position.set(ox, 0.42, oz);
         group.add(pine);
       });
+
+      const underShrub = buildV2Shrub(foliage, mats, false, 1.15, false);
+      underShrub.position.set(-side * 1.4, 0.22, 0.6);
+      group.add(underShrub);
     } else if (r < 0.82) {
-      const hill = new THREE.Mesh(new THREE.SphereGeometry(4.4, 12, 8), mats.hillGrass);
-      hill.scale.set(1.4, 0.5, 1.5);
-      hill.position.set(side * 1.2, 0.5, 0);
-      group.add(hill);
+      // Organic rolling forest bank + broadleaf oaks + fern rosette + sculpted stratified boulder
+      const knoll = new THREE.Mesh(foliage.forestKnollGeo, mats.hillGrass);
+      knoll.scale.set(1.18, 1.0, 1.22);
+      knoll.position.set(side * 1.0, 0, 0);
+      knoll.rotation.y = Math.random() * Math.PI * 2;
+      knoll.receiveShadow = true;
+      group.add(knoll);
 
       for (const [ox, oz] of [
         [-1.2, -1.6],
         [1.1, 1.2],
       ]) {
         const oak = buildV2BroadleafTree(foliage, mats, Math.random() < 0.6 ? 'lush' : 'deep', 1.22, false);
-        oak.position.set(ox, 0.65, oz);
+        oak.position.set(ox, 0.52, oz);
         group.add(oak);
       }
 
-      const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.95, 1), mats.stone);
-      rock.scale.set(1.2, 0.75, 1.0);
-      rock.position.set(-side * 2.1, 0.55, 0.6);
+      const rock = new THREE.Mesh(foliage.forestBoulderGeo, mats.stone);
+      rock.scale.setScalar(1.15);
+      rock.position.set(-side * 2.1, 0.1, 0.6);
+      rock.rotation.y = Math.random() * Math.PI * 2;
       group.add(rock);
+
+      const fern = new THREE.Mesh(foliage.forestFernGeo, mats.foliageDeep);
+      fern.position.set(-side * 1.2, 0.15, -0.6);
+      fern.scale.setScalar(1.2);
+      group.add(fern);
     } else {
       // Pre-compiled alpine timber woodland cabin with river-stone plinth, overhanging gables & hearth chimney
       const cabinArch =
@@ -1108,18 +1303,23 @@ export function buildV2BackdropSceneryProp(
       yardTree.position.set(-side * 1.6, 0, 3.8);
       group.add(yardTree);
     } else if (r < 0.82) {
-      const mound = new THREE.Mesh(new THREE.SphereGeometry(3.4, 12, 8), mats.hillGrass);
-      mound.scale.set(1.2, 0.3, 1.4);
-      mound.position.set(0, 0.15, 0);
-      group.add(mound);
+      // Gentle residential park lawn knoll + autumn/lush shade trees + flowering shrub
+      const knoll = new THREE.Mesh(foliage.forestKnollGeo, mats.hillGrass);
+      knoll.scale.set(0.95, 0.48, 1.05);
+      knoll.rotation.y = Math.random() * Math.PI * 2;
+      group.add(knoll);
 
       for (let i = 0; i < 2; i++) {
         const ox = i === 0 ? -1.1 : 1.5;
         const oz = i === 0 ? -1.5 : 1.4;
         const tree = buildV2BroadleafTree(foliage, mats, i === 0 ? 'autumn' : 'lush', 1.1, false);
-        tree.position.set(ox, 0.2, oz);
+        tree.position.set(ox, 0.16, oz);
         group.add(tree);
       }
+
+      const parkShrub = buildV2Shrub(foliage, mats, true, 0.95, false);
+      parkShrub.position.set(side * 0.4, 0.12, -0.2);
+      group.add(parkShrub);
 
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.1, 3.8, 8), mats.darkMetal);
       pole.position.set(-side * 1.6, 1.9, 0.2);

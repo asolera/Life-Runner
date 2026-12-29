@@ -67,6 +67,16 @@ import {
   type V2BuildingLibrary,
 } from './v2Buildings';
 import {
+  buildV2School4LifeLandmark,
+  createV2School4LifeLibrary,
+  type V2School4LifeLibrary,
+} from './v2School4Life';
+import {
+  buildV2CondoCapigaiLandmark,
+  createV2CondoCapigaiLibrary,
+  type V2CondoCapigaiLibrary,
+} from './v2CondoCapigai';
+import {
   createV2RoadSurfaceSystem,
   type V2RoadSurfaceSystem,
 } from './v2RoadSurface';
@@ -93,6 +103,8 @@ interface V2PrebuiltAssets {
   obstacleLib: V2ObstacleAssetLibrary;
   collectibleLib: V2CollectibleAssetLibrary;
   buildingLib: V2BuildingLibrary;
+  school4LifeLib: V2School4LifeLibrary;
+  condoCapigaiLib: V2CondoCapigaiLibrary;
   roadSurface: V2RoadSurfaceSystem;
   instanceScatter: V2InstanceScatterSystem;
 }
@@ -249,6 +261,8 @@ export class GameEngineV2 {
   private obstacleLib: V2ObstacleAssetLibrary;
   private collectibleLib: V2CollectibleAssetLibrary;
   private buildingLib: V2BuildingLibrary;
+  private school4LifeLib: V2School4LifeLibrary;
+  private condoCapigaiLib: V2CondoCapigaiLibrary;
   private roadSurface: V2RoadSurfaceSystem;
   private sound: SoundEffects;
 
@@ -344,6 +358,11 @@ export class GameEngineV2 {
   private distUntilNextWave = 26;
   private distUntilNextScenery = 0;
   private distUntilNextBackdrop = 0;
+  private nextLandmarkCountdown = 5;
+  private nextLandmarkKind: 'school4life' | 'condo_capigai' = 'school4life';
+  private nextLandmarkSide: -1 | 1 = 1;
+  private lastLandmarkSpawnBiome: BiomeId = 'school';
+  private skipNextScenerySide: -1 | 0 | 1 = 0;
   private nextFeedbackId = 1;
 
   private camShakeTimer = 0;
@@ -488,7 +507,7 @@ export class GameEngineV2 {
     }
     const buildingLib = createV2BuildingLibrary(v2Textures, maxAniso);
 
-    report(87, 'Gerando asfalto urbano, estrada de terra e poças PBR...');
+    report(85, 'Construindo a escola 4Life e o Residencial Capigai...');
     await yieldFrame();
     if (isCancelled?.()) {
       buildingLib.dispose();
@@ -502,12 +521,33 @@ export class GameEngineV2 {
       renderer.dispose();
       return null;
     }
+    const school4LifeLib = createV2School4LifeLibrary(v2Textures, maxAniso);
+    const condoCapigaiLib = createV2CondoCapigaiLibrary(v2Textures, maxAniso);
+
+    report(88, 'Gerando asfalto urbano, estrada de terra e poças PBR...');
+    await yieldFrame();
+    if (isCancelled?.()) {
+      condoCapigaiLib.dispose();
+      school4LifeLib.dispose();
+      buildingLib.dispose();
+      collectibleLib.dispose();
+      obstacleLib.dispose();
+      foliageLib.dispose();
+      vehicleAssets.dispose();
+      materials.dispose();
+      v2Textures.dispose();
+      envRenderTarget.dispose();
+      renderer.dispose();
+      return null;
+    }
     const roadSurface = createV2RoadSurfaceSystem(maxAniso);
 
-    report(90, 'Plantando gramado 3D, flores silvestres e floresta...');
+    report(91, 'Plantando gramado 3D, flores silvestres e floresta...');
     await yieldFrame();
     if (isCancelled?.()) {
       roadSurface.dispose();
+      condoCapigaiLib.dispose();
+      school4LifeLib.dispose();
       buildingLib.dispose();
       collectibleLib.dispose();
       obstacleLib.dispose();
@@ -526,6 +566,8 @@ export class GameEngineV2 {
     if (isCancelled?.()) {
       instanceScatter.dispose();
       roadSurface.dispose();
+      condoCapigaiLib.dispose();
+      school4LifeLib.dispose();
       buildingLib.dispose();
       collectibleLib.dispose();
       obstacleLib.dispose();
@@ -549,6 +591,8 @@ export class GameEngineV2 {
       obstacleLib,
       collectibleLib,
       buildingLib,
+      school4LifeLib,
+      condoCapigaiLib,
       roadSurface,
       instanceScatter,
     });
@@ -641,6 +685,8 @@ export class GameEngineV2 {
     this.obstacleLib = prebuilt.obstacleLib;
     this.collectibleLib = prebuilt.collectibleLib;
     this.buildingLib = prebuilt.buildingLib;
+    this.school4LifeLib = prebuilt.school4LifeLib;
+    this.condoCapigaiLib = prebuilt.condoCapigaiLib;
     this.roadSurface = prebuilt.roadSurface;
     this.lampConeMat = createVolumetricLampConeMaterial();
 
@@ -938,6 +984,8 @@ export class GameEngineV2 {
     this.collectibleLib.dispose();
     this.foliageLib.dispose();
     this.buildingLib.dispose();
+    this.school4LifeLib.dispose();
+    this.condoCapigaiLib.dispose();
     this.roadSurface.dispose();
     this.v2Textures.dispose();
     this.materials.dispose();
@@ -1049,6 +1097,11 @@ export class GameEngineV2 {
     this.distUntilNextWave = 24;
     this.distUntilNextScenery = 0;
     this.distUntilNextBackdrop = 0;
+    this.nextLandmarkCountdown = 5 + Math.floor(Math.random() * 2);
+    this.nextLandmarkKind = Math.random() < 0.55 ? 'school4life' : 'condo_capigai';
+    this.nextLandmarkSide = Math.random() < 0.5 ? 1 : -1;
+    this.lastLandmarkSpawnBiome = 'school';
+    this.skipNextScenerySide = 0;
 
     this.player.root.position.set(0, 0, 0);
     this.player.bodyGroup.rotation.set(0, 0, 0);
@@ -1195,7 +1248,75 @@ export class GameEngineV2 {
   }
 
   private spawnSceneryPairAt(z: number, biome: BiomeId): void {
+    const trailingSkipSide = this.skipNextScenerySide;
+    this.skipNextScenerySide = 0;
+
+    let landmarkSide: -1 | 0 | 1 = 0;
+    let landmarkKindToSpawn: 'school4life' | 'condo_capigai' | null = null;
+    let leadSkipSide: -1 | 0 | 1 = 0;
+
+    // Entering the "Casa" (home) biome guarantees Residencial Capigai nº 45 appears early & randomly!
+    if (biome === 'home' && this.lastLandmarkSpawnBiome !== 'home') {
+      this.nextLandmarkKind = 'condo_capigai';
+      if (this.nextLandmarkCountdown > 3) {
+        this.nextLandmarkCountdown = 2 + Math.floor(Math.random() * 2);
+      }
+    }
+    this.lastLandmarkSpawnBiome = biome;
+
+    if (biome === 'school' || biome === 'home') {
+      if (this.nextLandmarkCountdown <= 0) {
+        landmarkSide = this.nextLandmarkSide;
+        landmarkKindToSpawn = biome === 'home' ? 'condo_capigai' : this.nextLandmarkKind;
+        this.skipNextScenerySide = landmarkSide;
+
+        // Randomize next side & next landmark kind (biased to alternate so players see both!)
+        this.nextLandmarkSide = Math.random() < 0.72 ? (landmarkSide === 1 ? -1 : 1) : landmarkSide;
+        if (biome === 'home') {
+          this.nextLandmarkKind = 'condo_capigai';
+          this.nextLandmarkCountdown = 7 + Math.floor(Math.random() * 5);
+        } else {
+          this.nextLandmarkKind =
+            landmarkKindToSpawn === 'school4life'
+              ? Math.random() < 0.75
+                ? 'condo_capigai'
+                : 'school4life'
+              : Math.random() < 0.75
+                ? 'school4life'
+                : 'condo_capigai';
+          this.nextLandmarkCountdown = 8 + Math.floor(Math.random() * 6);
+        }
+      } else {
+        if (this.nextLandmarkCountdown === 1) {
+          leadSkipSide = this.nextLandmarkSide;
+        }
+        this.nextLandmarkCountdown -= 1;
+      }
+    }
+
     ([-1, 1] as const).forEach((side) => {
+      if (side === landmarkSide && landmarkKindToSpawn) {
+        const landmark =
+          landmarkKindToSpawn === 'school4life'
+            ? buildV2School4LifeLandmark(
+                side,
+                this.school4LifeLib,
+                this.materials,
+                this.foliageLib,
+              )
+            : buildV2CondoCapigaiLandmark(side, this.condoCapigaiLib);
+        const baseX = side * 5.85;
+        landmark.position.set(baseX, 0, z);
+        this.applyCurveToObject(landmark, baseX, z);
+        this.scene.add(landmark);
+        this.scenery.push({ group: landmark, baseX, z });
+        return;
+      }
+
+      if (side === trailingSkipSide || side === leadSkipSide) {
+        return;
+      }
+
       const prop = buildV2SceneryProp(
         biome,
         side,
