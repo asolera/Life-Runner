@@ -1,11 +1,12 @@
 import * as THREE from 'three';
 
 /**
- * V2 True Planar Reflection Pass on the Curved Road Surface:
- * - Renders the 3D scene from a virtual camera mirrored across the road plane (y = 0)
- *   with an active clipping plane so underground geometry never bleeds in.
- * - Projects the mirrored reflection onto a bendable overlay strip flush with the road (y = 0.012),
- *   modulated by Fresnel grazing-angle falloff, procedural FBM puddle mask, and animated rain ripples!
+ * V2 Physically-Based Planar Puddle Reflection Pass:
+ * - Strictly DISABLED when dry (rainIntensity < 0.015): zero swimming-pool look on dry asphalt
+ *   or dry forest dirt, and skips the offscreen mirrored pass completely for higher desktop FPS!
+ * - Shares the exact same `asphaltDataTex` / `dirtDataTex` puddle eligibility mask & `uForestWeight`
+ *   as `v2RoadSurface.ts` so specular reflections align 1:1 with standing rainwater puddles on city
+ *   asphalt and murky rut-pooled mud puddles on the forest dirt trail.
  */
 
 const _biasMatrix = new THREE.Matrix4().set(
@@ -28,12 +29,16 @@ export class PlanarRoadReflection {
   private textureMatrix = new THREE.Matrix4();
   private material: THREE.ShaderMaterial;
   private enabled: boolean;
+  private activeWetness = 0;
   private frameCounter = 0;
 
-  constructor(puddleMask: THREE.DataTexture, enabled: boolean) {
+  constructor(
+    asphaltDataTex: THREE.DataTexture,
+    dirtDataTex: THREE.DataTexture,
+    enabled: boolean,
+  ) {
     this.enabled = enabled;
 
-    // Compact reflection RT keeps desktop & mobile 60fps silky smooth while looking crisp on rippled asphalt
     this.renderTarget = new THREE.WebGLRenderTarget(384, 384, {
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
@@ -49,12 +54,14 @@ export class PlanarRoadReflection {
       depthWrite: false,
       uniforms: {
         tReflection: { value: this.renderTarget.texture },
-        tPuddleMask: { value: puddleMask },
+        tAsphaltData: { value: asphaltDataTex },
+        tDirtData: { value: dirtDataTex },
         uTextureMatrix: { value: this.textureMatrix },
         uUvOffsetY: { value: 0 },
         uTime: { value: 0 },
-        uWetness: { value: 0.22 },
+        uWetness: { value: 0 },
         uRainIntensity: { value: 0 },
+        uForestWeight: { value: 0 },
         uFogColor: { value: new THREE.Color('#cbe6f7') },
         uFogNear: { value: 40 },
         uFogFar: { value: 114 },
@@ -78,11 +85,13 @@ export class PlanarRoadReflection {
       `,
       fragmentShader: /* glsl */ `
         uniform sampler2D tReflection;
-        uniform sampler2D tPuddleMask;
+        uniform sampler2D tAsphaltData;
+        uniform sampler2D tDirtData;
         uniform float uUvOffsetY;
         uniform float uTime;
         uniform float uWetness;
         uniform float uRainIntensity;
+        uniform float uForestWeight;
         uniform vec3 uFogColor;
         uniform float uFogNear;
         uniform float uFogFar;
@@ -92,40 +101,80 @@ export class PlanarRoadReflection {
         varying vec3 vWorldPos;
         varying float vFogDepth;
 
+        vec2 evalRippleDistort(vec2 uv, float t) {
+          vec2 cellScale = vec2(7.0, 9.0);
+          vec2 p = uv * cellScale;
+          vec2 id = floor(p);
+          vec2 f = fract(p);
+          vec2 offset = vec2(0.0);
+
+          for (int dy = -1; dy <= 1; dy++) {
+            for (int dx = -1; dx <= 1; dx++) {
+              vec2 nb = id + vec2(float(dx), float(dy));
+              float h1 = fract(sin(dot(nb, vec2(127.1, 311.7))) * 43758.5453);
+              float h2 = fract(sin(dot(nb, vec2(269.5, 183.3))) * 43758.5453);
+              float phase = fract(t * (0.95 + h1 * 0.55) + h2);
+              vec2 center = vec2(float(dx), float(dy)) + vec2(0.2 + 0.6 * h1, 0.2 + 0.6 * h2);
+              vec2 diff = f - center;
+              float dist = length(diff);
+              float radius = phase * 0.62;
+              float ring = exp(-pow((dist - radius) * 14.0, 2.0)) * (1.0 - phase);
+              float wave = sin((dist - radius) * 34.0) * ring;
+              offset += (diff / max(0.001, dist)) * wave;
+            }
+          }
+          return offset;
+        }
+
         void main() {
+          if (uWetness < 0.015) discard;
+
           vec2 projUv = vReflectCoord.xy / max(0.0001, vReflectCoord.w);
           if (projUv.x < 0.0 || projUv.x > 1.0 || projUv.y < 0.0 || projUv.y > 1.0) {
             discard;
           }
 
-          // Sample scrolling procedural FBM puddle mask aligned with the road texture
+          // Sample the EXACT same shared puddle eligibility channel (.b) as v2RoadSurface.ts!
           vec2 roadUv = vec2(vUv.x, vUv.y * 14.0 + uUvOffsetY);
-          float puddle = texture2D(tPuddleMask, roadUv).r;
+          float asphPuddle = texture2D(tAsphaltData, roadUv).b;
+          vec4 dirtDat = texture2D(tDirtData, roadUv);
+          float organicBlend = clamp(uForestWeight * 1.25 - 0.125 + (dirtDat.g - 0.5) * 0.22, 0.0, 1.0);
+          float fw = smoothstep(0.0, 1.0, mix(uForestWeight, organicBlend, step(0.01, uForestWeight) * step(uForestWeight, 0.99)));
+          float puddleElig = mix(asphPuddle, dirtDat.b, fw);
 
-          // Subtle raindrop ripple distortion in the reflection when raining
-          vec2 ripple = vec2(
-            sin(roadUv.y * 28.0 + uTime * 9.0 + roadUv.x * 16.0),
-            cos(roadUv.y * 22.0 - uTime * 7.5 + roadUv.x * 19.0)
-          ) * (0.0022 + uRainIntensity * 0.0055);
+          // Exact synchronized puddle basin fill (strictly 0 when dry)
+          float puddleThresh = 1.0 - uWetness * 0.70;
+          float puddleFill = smoothstep(puddleThresh, puddleThresh + 0.19, puddleElig) * smoothstep(0.06, 0.26, uWetness);
 
-          vec3 reflColor = texture2D(tReflection, clamp(projUv + ripple, 0.002, 0.998)).rgb;
-
-          // Fresnel grazing-angle reflectivity (stronger toward the horizon, subtle right under feet)
+          // Subtle wet-film grazing sheen only on wet urban asphalt (forest mud outside puddles stays diffused)
           vec3 viewDir = normalize(cameraPosition - vWorldPos);
-          float fresnel = pow(1.0 - max(0.0, viewDir.y), 2.6);
+          float ndotv = clamp(viewDir.y, 0.0, 1.0);
+          float fresnel = 0.04 + 0.96 * pow(1.0 - ndotv, 3.2);
 
-          // Combine subtle dry road sheen + vivid puddle mirror reflection during rain
-          float mask = mix(0.28 + puddle * 0.72, 0.58 + puddle * 0.42, uRainIntensity);
-          float alpha = clamp((0.06 + uWetness * 0.42) * mask * (0.35 + fresnel * 0.95), 0.0, 0.62);
+          float wetFilmSheen = (1.0 - fw) * smoothstep(0.22, 0.9, uWetness) * 0.11 * fresnel;
+          float puddleStrength = puddleFill * mix(0.68, 0.52, fw) * (0.28 + fresnel * 0.85);
+          float alpha = clamp(wetFilmSheen + puddleStrength, 0.0, 0.64);
+          if (alpha < 0.008) discard;
 
-          // Softly feather lateral road edges so reflection melts into the curbs
-          float edgeFade = smoothstep(0.0, 0.08, vUv.x) * smoothstep(1.0, 0.92, vUv.x);
+          // Circular raindrop impact ripple distortion strictly inside active rainwater puddles
+          float rippleGate = puddleFill * smoothstep(0.08, 0.45, uRainIntensity);
+          vec2 rippleUv = rippleGate > 0.01
+            ? evalRippleDistort(roadUv, uTime) * (0.0075 * rippleGate)
+            : vec2(0.0);
+
+          vec3 reflColor = texture2D(tReflection, clamp(projUv + rippleUv, 0.002, 0.998)).rgb;
+
+          // Murky warm earth-water tint on forest mud puddles vs clean cool-neutral water on city asphalt
+          reflColor = mix(reflColor, reflColor * vec3(0.76, 0.67, 0.54), fw * 0.52);
+
+          // Softly feather lateral road edges so reflections melt into curbs / grassy forest shoulders
+          float edgeFade = smoothstep(0.0, 0.07, vUv.x) * smoothstep(1.0, 0.93, vUv.x);
           alpha *= edgeFade;
 
-          // Match scene horizon fog so reflections fade smoothly into mist
+          // Match scene horizon fog so distant puddle reflections fade naturally into mist
           float fogFactor = smoothstep(uFogNear, uFogFar, vFogDepth);
           reflColor = mix(reflColor, uFogColor, fogFactor);
-          alpha *= (1.0 - fogFactor * 0.85);
+          alpha *= (1.0 - fogFactor * 0.88);
 
           gl_FragColor = vec4(reflColor, alpha);
         }
@@ -135,12 +184,11 @@ export class PlanarRoadReflection {
     const geo = new THREE.PlaneGeometry(7.52, 175, 4, 48);
     this.overlayMesh = new THREE.Mesh(geo, this.material);
     this.overlayMesh.rotation.x = -Math.PI / 2;
-    this.overlayMesh.position.set(0, 0.012, -65);
+    this.overlayMesh.position.set(0, 0.011, -65);
     this.overlayMesh.frustumCulled = false;
-    this.overlayMesh.visible = this.enabled;
+    this.overlayMesh.visible = false; // Starts dry -> hidden until rain begins!
     this.overlayMesh.updateMatrixWorld(true);
 
-    // Record base vertex coordinates so the planar reflection overlay bends identically to the curved road!
     const posAttr = geo.getAttribute('position') as THREE.BufferAttribute;
     const count = posAttr.count;
     this.baseX = new Float32Array(count);
@@ -165,24 +213,31 @@ export class PlanarRoadReflection {
   public updateUniforms(
     time: number,
     roadUvOffsetY: number,
+    wetness: number,
     rainIntensity: number,
+    forestWeight: number,
     fogColor: THREE.Color,
     fogNear: number,
     fogFar: number,
   ): void {
+    this.activeWetness = wetness;
     const u = this.material.uniforms;
     u.uTime.value = time;
     u.uUvOffsetY.value = roadUvOffsetY;
+    u.uWetness.value = wetness;
     u.uRainIntensity.value = rainIntensity;
-    // Subtle glossy asphalt sheen even when dry (0.18), ramping up to vivid wet mirror (0.95) in rain!
-    u.uWetness.value = THREE.MathUtils.lerp(0.2, 0.95, rainIntensity);
+    u.uForestWeight.value = forestWeight;
     u.uFogColor.value.copy(fogColor);
     u.uFogNear.value = fogNear;
     u.uFogFar.value = fogFar;
+
+    // Strictly hide planar reflection mesh when road is dry (zero swimming-pool sheen!)
+    this.overlayMesh.visible = this.enabled && wetness >= 0.015;
   }
 
   /**
-   * Renders the mirrored reflection scene into the offscreen target before the main frame draw.
+   * Renders the mirrored reflection scene into the offscreen target ONLY when wet.
+   * Skips completely on dry roads for a substantial desktop FPS boost!
    */
   public renderReflection(
     renderer: THREE.WebGLRenderer,
@@ -190,15 +245,13 @@ export class PlanarRoadReflection {
     mainCamera: THREE.PerspectiveCamera,
     objectsToHide: THREE.Object3D[],
   ): void {
-    if (!this.enabled) return;
+    if (!this.enabled || this.activeWetness < 0.015) return;
 
-    // Refresh mirrored reflection every 2nd frame (30Hz on 60Hz display) — indistinguishable on rippled asphalt
-    // while cutting reflection pass GPU overhead in half!
+    // Refresh mirrored reflection every 2nd frame while wet
     const shouldRender = this.frameCounter % 2 === 0;
     this.frameCounter++;
     if (!shouldRender) return;
 
-    // 1. Mirror main camera across horizontal road plane y = 0
     this.reflectCamera.fov = mainCamera.fov;
     this.reflectCamera.aspect = mainCamera.aspect;
     this.reflectCamera.near = mainCamera.near;
@@ -217,12 +270,10 @@ export class PlanarRoadReflection {
     this.reflectCamera.lookAt(_target.x, -_target.y, _target.z);
     this.reflectCamera.updateMatrixWorld(true);
 
-    // Compute projective texture matrix for exact planar UV alignment
     this.textureMatrix.copy(_biasMatrix);
     this.textureMatrix.multiply(this.reflectCamera.projectionMatrix);
     this.textureMatrix.multiply(this.reflectCamera.matrixWorldInverse);
 
-    // 2. Hide road overlay & contact shadow during reflection pass so we reflect only objects above y = 0
     const prevVis = objectsToHide.map((o) => o.visible);
     for (const o of objectsToHide) o.visible = false;
     this.overlayMesh.visible = false;
@@ -237,7 +288,6 @@ export class PlanarRoadReflection {
     renderer.clear();
     renderer.render(scene, this.reflectCamera);
 
-    // 3. Restore renderer state cleanly
     renderer.setRenderTarget(prevTarget);
     renderer.clippingPlanes = prevClip;
     renderer.shadowMap.autoUpdate = prevShadowAuto;

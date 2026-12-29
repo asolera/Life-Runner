@@ -2,17 +2,28 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { BiomeId } from '../game/types';
 import type { WorldMaterialLibrary } from '../game/worldModels';
+import {
+  createBroadleafFractalPreset,
+  createDistantLodFractalPreset,
+  createPineFractalPreset,
+  generateFractalTree,
+  type GeneratedFractalTreeGeometries,
+} from './fractalTreeGenerator';
 import { ensureAoUv, type V2ProceduralTextureSet } from './proceduralTextures';
+import {
+  instantiateCompiledBuilding,
+  makeBuildingPalette,
+  type V2BuildingLibrary,
+} from './v2Buildings';
+import { buildV2RusticFence, type V2ObstacleAssetLibrary } from './v2Obstacles';
 
 /**
- * V2 Realistic Botanical Foliage, Trees, Pines & Shrubs Suite:
+ * V2 Realistic Botanical Foliage, Fractal 3D Trees, Pines & Shrubs Suite:
+ * - Recursive fractal 3D tree skeletons (`fractalTreeGenerator.ts`, inspired by Codrops
+ *   "Fractals to Forests") with flared roots, gnarled tapered limbs, tropism & crossed
+ *   double-billboard leaf clusters anchored directly to terminal twigs (only 2 draw calls/tree!)
  * - High-detail procedural RGBA leaf-cluster & conifer pine-needle bough alpha-cutout textures
- *   with individual veined leaves, woody twigs, inner depth shading & sunlit leaf rims
- * - Custom PBR `onBeforeCompile` shader injection adding:
- *   1. Real-time GPU Wind Flutter / Breeze Wave vertex displacement
- *   2. Sunlit Subsurface Scattering (SSS) backlit translucency through leaves & pine needles
- * - Sculpted gnarled trunks (`LatheGeometry` with flared root buttresses) + forked primary limbs
- * - Pre-merged single-draw-call botanical tree crowns, drooping tiered conifer pines & flowering shrubs
+ * - Custom PBR `onBeforeCompile` shader adding GPU wind sway & Sunlit Subsurface Scattering (SSS)
  */
 
 export interface FoliageWindUniforms {
@@ -30,19 +41,17 @@ export interface V2FoliageLibrary {
   pineBoughMat: THREE.MeshStandardMaterial;
   grassCardMat: THREE.MeshStandardMaterial;
   distantCanopyMat: THREE.MeshStandardMaterial;
+  distantWoodGeo: THREE.BufferGeometry;
   distantCanopyGeo: THREE.BufferGeometry;
 
+  broadleafArchetypes: GeneratedFractalTreeGeometries[];
+  pineArchetypes: GeneratedFractalTreeGeometries[];
   flaredTrunkGeo: THREE.BufferGeometry;
-  broadleafWoodGeo: THREE.BufferGeometry;
-  broadleafCrownGeo: THREE.BufferGeometry;
-  pineFoliageGeo: THREE.BufferGeometry;
   shrubLeavesGeo: THREE.BufferGeometry;
   shrubFlowersGeo: THREE.BufferGeometry;
-  branchGeo: THREE.BufferGeometry;
   leafCardGeo: THREE.BufferGeometry;
   pineBoughGeo: THREE.BufferGeometry;
   innerCrownGeo: THREE.BufferGeometry;
-  flowerGeo: THREE.BufferGeometry;
 
   dispose: () => void;
 }
@@ -108,9 +117,10 @@ export function applyBotanicalPbrShader(
           bWorldPre = modelMatrix * instanceMatrix * vec4(transformed, 1.0);
         #endif
         float flutterWeight = clamp(uv.y, 0.0, 1.0);
+        float crownLift = mix(0.72, 1.18, smoothstep(0.8, 4.6, transformed.y));
         float gust = sin(uWindTime * 2.1 + bWorldPre.x * 0.55 + bWorldPre.z * 0.35);
         float microFlutter = cos(uWindTime * 5.2 + bWorldPre.x * 2.3 + bWorldPre.y * 1.9);
-        float sway = (gust * 0.72 + microFlutter * 0.28) * uWindAmp * uWindStrength * flutterWeight;
+        float sway = (gust * 0.72 + microFlutter * 0.28) * uWindAmp * uWindStrength * flutterWeight * crownLift;
         transformed.x += sway;
         transformed.z += sway * 0.55;`,
       )
@@ -436,53 +446,6 @@ function createFlaredTrunkGeometry(): THREE.BufferGeometry {
   return ensureAoUv(geo);
 }
 
-/**
- * Crossed botanical foliage crown geometry for instanced distant horizon trees (4 intersecting cards).
- */
-function createDistantCanopyCardGeometry(): THREE.BufferGeometry {
-  const positions: number[] = [];
-  const normals: number[] = [];
-  const uvs: number[] = [];
-  const indices: number[] = [];
-  let vOffset = 0;
-
-  const addCard = (rotY: number, tiltX: number, yCenter: number, scale: number) => {
-    const half = 1.65 * scale;
-    const m = new THREE.Matrix4()
-      .makeTranslation(0, yCenter, 0)
-      .multiply(new THREE.Matrix4().makeRotationY(rotY))
-      .multiply(new THREE.Matrix4().makeRotationX(tiltX));
-
-    const pts = [
-      new THREE.Vector3(-half, -half, 0),
-      new THREE.Vector3(half, -half, 0),
-      new THREE.Vector3(half, half, 0),
-      new THREE.Vector3(-half, half, 0),
-    ];
-    const n = new THREE.Vector3(0, 0.45, 0.89).normalize().applyMatrix4(new THREE.Matrix4().extractRotation(m));
-
-    for (const p of pts) {
-      p.applyMatrix4(m);
-      positions.push(p.x, p.y, p.z);
-      normals.push(n.x, n.y, n.z);
-    }
-    uvs.push(0, 0, 1, 0, 1, 1, 0, 1);
-    indices.push(vOffset, vOffset + 1, vOffset + 2, vOffset, vOffset + 2, vOffset + 3);
-    vOffset += 4;
-  };
-
-  addCard(0, 0.14, 3.15, 1.0);
-  addCard(Math.PI / 3, -0.14, 3.25, 0.96);
-  addCard((2 * Math.PI) / 3, 0.12, 3.05, 0.98);
-  addCard(Math.PI / 6, 0.48, 3.65, 0.85);
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geo.setIndex(indices);
-  return ensureAoUv(geo);
-}
 
 export function createV2FoliageLibrary(
   v2Tex: V2ProceduralTextureSet,
@@ -597,108 +560,31 @@ export function createV2FoliageLibrary(
 
   const innerCrownGeo = ensureAoUv(new THREE.IcosahedronGeometry(0.82, 1));
   const flowerGeo = ensureAoUv(new THREE.DodecahedronGeometry(0.11, 0));
-  const distantCanopyGeo = createDistantCanopyCardGeometry();
 
-  // --- Pre-merged single-draw-call botanical assemblies (cuts tree draw calls by 8x-12x!) ---
+  // --- Pre-baked Codrops Recursive Fractal Tree Archetypes (2 draw calls per tree!) ---
+  // 3 distinct Broadleaf/Oak fractal skeletons + 2 distinct Conifer/Pine skeletons + 1 distant LOD archetype
+  const broadleafArchetypes: GeneratedFractalTreeGeometries[] = [
+    generateFractalTree(createBroadleafFractalPreset(104729)),
+    generateFractalTree(createBroadleafFractalPreset(224737)),
+    generateFractalTree(createBroadleafFractalPreset(350377)),
+  ];
+
+  const pineArchetypes: GeneratedFractalTreeGeometries[] = [
+    generateFractalTree(createPineFractalPreset(499796)),
+    generateFractalTree(createPineFractalPreset(611953)),
+  ];
+
+  const distantLod = generateFractalTree(createDistantLodFractalPreset(819113));
+  const distantWoodGeo = distantLod.woodGeo;
+  const distantCanopyGeo = distantLod.leafGeo;
+
+  // Merged shrub foliage cards & wildflowers (5 leaf cards -> 1 draw call; 6 blossoms -> 1 draw call)
   const _m = new THREE.Matrix4();
   const _p = new THREE.Vector3();
   const _q = new THREE.Quaternion();
   const _e = new THREE.Euler();
   const _s = new THREE.Vector3();
 
-  // 1. Broadleaf wood (flared trunk + 4 forked primary limbs -> 1 draw call!)
-  const woodParts: THREE.BufferGeometry[] = [flaredTrunkGeo.clone()];
-  const limbAngles = [0.2, 1.85, 3.45, 5.05];
-  limbAngles.forEach((a, i) => {
-    const limb = branchGeo.clone();
-    _p.set(0, 1.85 + (i % 2) * 0.25, 0);
-    _e.set(0, a, 0.48 + (i % 2) * 0.14);
-    _q.setFromEuler(_e);
-    _s.set(1, 1, 1);
-    _m.compose(_p, _q, _s);
-    limb.applyMatrix4(_m);
-    woodParts.push(limb);
-  });
-  const broadleafWoodGeo = mergeNormalizedGeos(woodParts);
-  woodParts.forEach((g) => g.dispose());
-
-  // 2. Broadleaf botanical crown (all 16 layered cupped leaf cards -> 1 single draw call!)
-  const clusterRing: [number, number, number, number][] = [
-    [0.0, 3.85, 0.0, 1.15],
-    [0.92, 3.35, 0.25, 1.05],
-    [-0.95, 3.4, -0.2, 1.05],
-    [0.25, 3.45, 0.94, 1.02],
-    [-0.2, 3.32, -0.94, 1.04],
-    [0.72, 2.75, 0.68, 0.92],
-    [-0.74, 2.78, 0.62, 0.92],
-    [0.68, 2.8, -0.7, 0.92],
-    [-0.7, 2.72, -0.68, 0.9],
-    [0.52, 3.92, -0.45, 0.88],
-    [-0.5, 3.88, 0.46, 0.88],
-    [0.0, 2.85, 0.0, 0.98],
-  ];
-  const crownParts: THREE.BufferGeometry[] = [];
-  clusterRing.forEach(([cx, cy, cz, cs], idx) => {
-    const rotY = (idx * 1.17) % (Math.PI * 2);
-    const cardA = leafCardGeo.clone();
-    _p.set(cx, cy, cz);
-    _e.set(((idx % 3) - 1) * 0.34, rotY, ((idx % 2) - 0.5) * 0.25);
-    _q.setFromEuler(_e);
-    _s.set(cs, cs, cs);
-    _m.compose(_p, _q, _s);
-    cardA.applyMatrix4(_m);
-    crownParts.push(cardA);
-
-    if (idx < 4) {
-      const cardB = leafCardGeo.clone();
-      _p.set(cx * 0.85, cy - 0.12, cz * 0.85);
-      _e.set(0.32, rotY + Math.PI * 0.5, -0.18);
-      _q.setFromEuler(_e);
-      _s.set(cs * 0.92, cs * 0.92, cs * 0.92);
-      _m.compose(_p, _q, _s);
-      cardB.applyMatrix4(_m);
-      crownParts.push(cardB);
-    }
-  });
-  const broadleafCrownGeo = mergeNormalizedGeos(crownParts);
-  crownParts.forEach((g) => g.dispose());
-
-  // 3. Conifer pine foliage (all 21 drooping boughs + 2 crown spires -> 1 single draw call!)
-  const pineParts: THREE.BufferGeometry[] = [];
-  const tiers: [number, number, number][] = [
-    [1.55, 1.18, 6],
-    [2.45, 0.96, 6],
-    [3.3, 0.74, 5],
-    [4.05, 0.52, 4],
-  ];
-  tiers.forEach(([ty, bScale, count], tIdx) => {
-    const angleOffset = tIdx * 0.52;
-    for (let i = 0; i < count; i++) {
-      const a = angleOffset + (i / count) * Math.PI * 2;
-      const bough = pineBoughGeo.clone();
-      _p.set(0, ty, 0);
-      _e.set(0.22 + (3 - tIdx) * 0.06, a, 0);
-      _q.setFromEuler(_e);
-      _s.set(bScale, bScale, bScale);
-      _m.compose(_p, _q, _s);
-      bough.applyMatrix4(_m);
-      pineParts.push(bough);
-    }
-  });
-  for (let i = 0; i < 2; i++) {
-    const spire = leafCardGeo.clone();
-    _p.set(0, 4.7, 0);
-    _e.set(0, i * (Math.PI / 2), 0);
-    _q.setFromEuler(_e);
-    _s.set(0.45, 0.78, 0.45);
-    _m.compose(_p, _q, _s);
-    spire.applyMatrix4(_m);
-    pineParts.push(spire);
-  }
-  const pineFoliageGeo = mergeNormalizedGeos(pineParts);
-  pineParts.forEach((g) => g.dispose());
-
-  // 4. Shrub foliage cards & wildflowers (5 leaf cards -> 1 draw call; 6 blossoms -> 1 draw call)
   const shrubLeafParts: THREE.BufferGeometry[] = [];
   for (let i = 0; i < 5; i++) {
     const a = (i / 5) * Math.PI * 2;
@@ -723,19 +609,24 @@ export function createV2FoliageLibrary(
   }
   const shrubFlowersGeo = mergeNormalizedGeos(shrubFlowerParts);
   shrubFlowerParts.forEach((g) => g.dispose());
+  flowerGeo.dispose();
+  branchGeo.dispose();
+
+  for (const arch of broadleafArchetypes) {
+    geometries.push(arch.woodGeo, arch.leafGeo);
+  }
+  for (const arch of pineArchetypes) {
+    geometries.push(arch.woodGeo, arch.leafGeo);
+  }
 
   geometries.push(
     flaredTrunkGeo,
-    broadleafWoodGeo,
-    broadleafCrownGeo,
-    pineFoliageGeo,
     shrubLeavesGeo,
     shrubFlowersGeo,
-    branchGeo,
     leafCardGeo,
     pineBoughGeo,
     innerCrownGeo,
-    flowerGeo,
+    distantWoodGeo,
     distantCanopyGeo,
   );
 
@@ -747,18 +638,16 @@ export function createV2FoliageLibrary(
     pineBoughMat,
     grassCardMat,
     distantCanopyMat,
+    distantWoodGeo,
     distantCanopyGeo,
+    broadleafArchetypes,
+    pineArchetypes,
     flaredTrunkGeo,
-    broadleafWoodGeo,
-    broadleafCrownGeo,
-    pineFoliageGeo,
     shrubLeavesGeo,
     shrubFlowersGeo,
-    branchGeo,
     leafCardGeo,
     pineBoughGeo,
     innerCrownGeo,
-    flowerGeo,
     dispose: () => {
       textures.forEach((t) => t.dispose());
       materials.forEach((m) => m.dispose());
@@ -768,7 +657,7 @@ export function createV2FoliageLibrary(
 }
 
 // ============================================================================
-// REALISTIC V2 TREE, PINE & SHRUB ASSEMBLERS
+// REALISTIC V2 FRACTAL TREE, PINE & SHRUB ASSEMBLERS (2 Draw Calls per Tree!)
 // ============================================================================
 
 export function buildV2BroadleafTree(
@@ -786,30 +675,21 @@ export function buildV2BroadleafTree(
       : variant === 'deep'
         ? foliage.broadleafDeepMat
         : foliage.broadleafLushMat;
-  const innerMat =
-    variant === 'autumn'
-      ? mats.foliageAutumn
-      : variant === 'deep'
-        ? mats.foliageDeep
-        : mats.foliageBright;
 
-  // 1. Merged sculpted trunk + 4 forked primary limbs (1 draw call!)
-  const wood = new THREE.Mesh(foliage.broadleafWoodGeo, trunkMat);
+  const archetype =
+    foliage.broadleafArchetypes[Math.floor(Math.random() * foliage.broadleafArchetypes.length)];
+
+  // 1. Recursive fractal wood skeleton: flared root trunk + forked boughs + fine twigs (1 draw call!)
+  const wood = new THREE.Mesh(archetype.woodGeo, trunkMat);
   wood.castShadow = castShadow;
   wood.receiveShadow = castShadow;
   tree.add(wood);
 
-  // 2. Solid interior volumetric core (casts soft PCF canopy shadow without costly alpha-test shadow pass!)
-  const core = new THREE.Mesh(foliage.innerCrownGeo, innerMat);
-  core.position.set(0, 3.15, 0);
-  core.scale.set(1.25, 0.95, 1.25);
-  core.castShadow = castShadow;
-  tree.add(core);
-
-  // 3. Merged 16-card botanical alpha-cutout crown with GPU wind flutter & sunlit SSS (1 draw call!)
-  const crown = new THREE.Mesh(foliage.broadleafCrownGeo, leafMat);
+  // 2. Crossed Double-Billboard botanical crown anchored to terminal twigs w/ spherical normals & SSS (1 draw call!)
+  const crown = new THREE.Mesh(archetype.leafGeo, leafMat);
   tree.add(crown);
 
+  tree.rotation.y = Math.random() * Math.PI * 2;
   tree.scale.setScalar(scale);
   return tree;
 }
@@ -821,18 +701,20 @@ export function buildV2PineTree(
   castShadow = true,
 ): THREE.Group {
   const pine = new THREE.Group();
+  const archetype =
+    foliage.pineArchetypes[Math.floor(Math.random() * foliage.pineArchetypes.length)];
 
-  // 1. Tall flared evergreen trunk (1 draw call)
-  const trunk = new THREE.Mesh(foliage.flaredTrunkGeo, mats.barkDark);
-  trunk.scale.set(0.9, 1.55, 0.9);
-  trunk.castShadow = castShadow;
-  trunk.receiveShadow = castShadow;
-  pine.add(trunk);
+  // 1. Tapered conifer trunk + 15 whorled drooping limbs (1 draw call!)
+  const wood = new THREE.Mesh(archetype.woodGeo, mats.barkDark);
+  wood.castShadow = castShadow;
+  wood.receiveShadow = castShadow;
+  pine.add(wood);
 
-  // 2. Merged 4-tier drooping feathered conifer pine boughs + spire crown (1 draw call!)
-  const boughs = new THREE.Mesh(foliage.pineFoliageGeo, foliage.pineBoughMat);
-  pine.add(boughs);
+  // 2. Feathered Crossed Double-Billboard evergreen pine-needle sprays (1 draw call!)
+  const needles = new THREE.Mesh(archetype.leafGeo, foliage.pineBoughMat);
+  pine.add(needles);
 
+  pine.rotation.y = Math.random() * Math.PI * 2;
   pine.scale.setScalar(scale);
   return pine;
 }
@@ -874,30 +756,26 @@ export function buildV2SceneryProp(
   side: -1 | 1,
   mats: WorldMaterialLibrary,
   foliage: V2FoliageLibrary,
+  buildings: V2BuildingLibrary,
+  obsLib: V2ObstacleAssetLibrary,
 ): THREE.Group {
   const group = new THREE.Group();
   const r = Math.random();
+  const roadFaceRotY = side === 1 ? 0 : Math.PI;
 
   if (biome === 'school') {
     if (r < 0.32) {
-      const wall = new THREE.Mesh(new THREE.BoxGeometry(0.65, 1.35, 5.2), mats.brickWall);
-      wall.position.set(0, 0.675, 0);
-      wall.castShadow = true;
-      wall.receiveShadow = true;
+      // Compiled brick & limestone school perimeter wall with wrought-iron balusters (4 draw calls)
+      const wall = instantiateCompiledBuilding(
+        buildings.schoolPerimeterWall,
+        makeBuildingPalette(mats, buildings, {
+          wallPrimary: mats.brickWall,
+          plinthStone: mats.stoneDark,
+        }),
+        true,
+        true,
+      );
       group.add(wall);
-
-      const cap = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.18, 5.3), mats.creamPlaster);
-      cap.position.set(0, 1.42, 0);
-      group.add(cap);
-
-      for (let z = -2.0; z <= 2.0; z += 0.8) {
-        const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.9, 6), mats.darkMetal);
-        bar.position.set(0, 1.9, z);
-        group.add(bar);
-      }
-      const topRail = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.09, 5.1), mats.darkMetal);
-      topRail.position.set(0, 2.34, 0);
-      group.add(topRail);
     } else if (r < 0.56) {
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.12, 4.4, 10), mats.darkMetal);
       pole.position.set(0, 2.2, 0);
@@ -928,7 +806,7 @@ export function buildV2SceneryProp(
       });
     } else if (r < 0.84) {
       // Realistic botanical sidewalk planter tree + flowering shrub
-      const planter = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.42, 1.5), mats.creamPlaster);
+      const planter = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.42, 1.5), buildings.limestoneTrimMat);
       planter.position.y = 0.21;
       planter.receiveShadow = true;
       group.add(planter);
@@ -941,21 +819,24 @@ export function buildV2SceneryProp(
       shrub.position.set(side * 0.28, 0, -1.75);
       group.add(shrub);
     } else {
-      const building = new THREE.Mesh(new THREE.BoxGeometry(4.6, 4.8, 6.2), mats.creamPlaster);
-      building.position.set(side * 3.4, 2.4, 0);
-      building.castShadow = true;
-      building.receiveShadow = true;
-      group.add(building);
-
-      const roofBand = new THREE.Mesh(new THREE.BoxGeometry(4.9, 0.45, 6.5), mats.brickWall);
-      roofBand.position.set(side * 3.4, 4.95, 0);
-      group.add(roofBand);
-
-      for (let wz = -1.8; wz <= 1.8; wz += 1.8) {
-        const win = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.1, 1.05), mats.windowWarm);
-        win.position.set(side * 1.08, 3.05, wz);
-        group.add(win);
-      }
+      // Pre-compiled compound 2-story School Academic Wing with stone plinth, pilasters, mullions & parapet
+      const arch =
+        buildings.schoolAcademicWings[
+          Math.floor(Math.random() * buildings.schoolAcademicWings.length)
+        ];
+      const wing = instantiateCompiledBuilding(
+        arch,
+        makeBuildingPalette(mats, buildings, {
+          wallPrimary: Math.random() < 0.65 ? mats.creamPlaster : mats.buildingTerracotta,
+          wallSecondary: mats.brickWall,
+          roof: Math.random() < 0.55 ? mats.roofSlate : mats.roofTile,
+        }),
+        true,
+        true,
+      );
+      wing.position.set(side * 3.55, 0, 0);
+      wing.rotation.y = roadFaceRotY;
+      group.add(wing);
     }
   } else if (biome === 'forest') {
     if (r < 0.4) {
@@ -971,18 +852,8 @@ export function buildV2SceneryProp(
       const oak = buildV2BroadleafTree(foliage, mats, Math.random() < 0.65 ? 'lush' : 'deep', 1.08 + Math.random() * 0.18);
       group.add(oak);
     } else if (r < 0.87) {
-      // Rustic split-rail fence + lush flowering wildflowers
-      [-1.8, 0, 1.8].forEach((fz) => {
-        const post = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.15, 0.18), mats.woodFence);
-        post.position.set(0, 0.575, fz);
-        post.castShadow = true;
-        group.add(post);
-      });
-      [0.45, 0.88].forEach((ry) => {
-        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.14, 4.2), mats.woodFence);
-        rail.position.set(0, ry, 0);
-        group.add(rail);
-      });
+      // Pre-sculpted gnarled rustic split-rail fence + lush flowering wildflowers
+      group.add(buildV2RusticFence(mats, obsLib));
       const shrub = buildV2Shrub(foliage, mats, true, 0.85);
       shrub.position.set(-side * 0.35, 0, 0.4);
       group.add(shrub);
@@ -998,35 +869,39 @@ export function buildV2SceneryProp(
   } else {
     // BIOME: HOME (Cozy neighborhood with golden-autumn & lush residential shade trees)
     if (r < 0.36) {
-      const wall = new THREE.Mesh(new THREE.BoxGeometry(0.45, 1.2, 5.2), mats.creamPlaster);
-      wall.position.set(0, 0.6, 0);
-      wall.castShadow = true;
-      group.add(wall);
+      // Compiled front stucco garden wall with timber gate + compound gabled/hipped residential house
+      const gardenWall = instantiateCompiledBuilding(
+        buildings.homeGardenWall,
+        makeBuildingPalette(mats, buildings, {
+          wallPrimary: mats.creamPlaster,
+          wood: mats.woodFence,
+        }),
+        true,
+        true,
+      );
+      group.add(gardenWall);
 
-      const gate = new THREE.Mesh(new THREE.BoxGeometry(0.5, 1.25, 1.6), mats.woodFence);
-      gate.position.set(0, 0.625, 0);
-      group.add(gate);
-
-      const houseBody = new THREE.Mesh(new THREE.BoxGeometry(4.2, 3.3, 4.6), mats.creamPlaster);
-      houseBody.position.set(side * 3.5, 1.65, 0);
-      houseBody.castShadow = true;
-      houseBody.receiveShadow = true;
-      group.add(houseBody);
-
-      const roofMat = Math.random() < 0.6 ? mats.roofTile : mats.roofSlate;
-      const roof = new THREE.Mesh(new THREE.ConeGeometry(3.55, 2.0, 4), roofMat);
-      roof.position.set(side * 3.5, 4.25, 0);
-      roof.rotation.y = Math.PI / 4;
-      roof.castShadow = true;
-      group.add(roof);
-
-      const win = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.0, 1.1), mats.windowWarm);
-      win.position.set(side * 1.38, 1.9, 0.9);
-      group.add(win);
-
-      const door = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.75, 0.95), mats.barkDark);
-      door.position.set(side * 1.38, 0.9, -0.95);
-      group.add(door);
+      const houseArch =
+        buildings.residentialHouses[Math.floor(Math.random() * buildings.residentialHouses.length)];
+      const bodyMat =
+        Math.random() < 0.48
+          ? mats.creamPlaster
+          : Math.random() < 0.5
+            ? mats.buildingTerracotta
+            : mats.buildingSoftBlue;
+      const house = instantiateCompiledBuilding(
+        houseArch,
+        makeBuildingPalette(mats, buildings, {
+          wallPrimary: bodyMat,
+          wallSecondary: bodyMat === mats.creamPlaster ? mats.buildingTerracotta : mats.creamPlaster,
+          roof: Math.random() < 0.62 ? mats.roofTile : mats.roofSlate,
+        }),
+        true,
+        true,
+      );
+      house.position.set(side * 3.85, 0, 0);
+      house.rotation.y = roadFaceRotY;
+      group.add(house);
     } else if (r < 0.7) {
       const tree = buildV2BroadleafTree(
         foliage,
@@ -1072,41 +947,41 @@ export function buildV2BackdropSceneryProp(
   side: -1 | 1,
   mats: WorldMaterialLibrary,
   foliage: V2FoliageLibrary,
+  buildings: V2BuildingLibrary,
 ): THREE.Group {
   const group = new THREE.Group();
   const r = Math.random();
+  const roadFaceRotY = side === 1 ? 0 : Math.PI;
 
   if (biome === 'school') {
-    if (r < 0.45) {
-      const h = 6.2 + Math.random() * 4.5;
-      const w = 5.4 + Math.random() * 2.2;
-      const d = 6.0 + Math.random() * 2.4;
-      const wallMat =
-        Math.random() < 0.36
+    if (r < 0.48) {
+      // Pre-compiled compound multi-story urban apartment with setbacks, balconies, parapets & rooftop props
+      const arch =
+        buildings.urbanApartments[Math.floor(Math.random() * buildings.urbanApartments.length)];
+      const paletteRoll = Math.random();
+      const wallPrimary =
+        paletteRoll < 0.34
           ? mats.creamPlaster
-          : Math.random() < 0.5
+          : paletteRoll < 0.67
             ? mats.buildingSoftBlue
             : mats.buildingTerracotta;
+      const wallSecondary =
+        wallPrimary === mats.creamPlaster ? mats.brickWall : mats.creamPlaster;
 
-      const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), wallMat);
-      body.position.set(0, h * 0.5, 0);
-      group.add(body);
-
-      const roofTrim = new THREE.Mesh(new THREE.BoxGeometry(w + 0.35, 0.42, d + 0.35), mats.roofSlate);
-      roofTrim.position.set(0, h + 0.2, 0);
-      group.add(roofTrim);
-
-      const faceX = -side * (w * 0.5 + 0.05);
-      const floors = Math.floor(h / 2.2);
-      for (let f = 0; f < floors; f++) {
-        for (const wz of [-1.6, 0, 1.6]) {
-          const win = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.95, 0.92), mats.windowWarm);
-          win.position.set(faceX, 1.8 + f * 2.1, wz);
-          group.add(win);
-        }
-      }
+      const apt = instantiateCompiledBuilding(
+        arch,
+        makeBuildingPalette(mats, buildings, {
+          wallPrimary,
+          wallSecondary,
+          roof: Math.random() < 0.65 ? mats.roofSlate : mats.roofTile,
+        }),
+        false,
+        true,
+      );
+      apt.rotation.y = roadFaceRotY;
+      group.add(apt);
     } else if (r < 0.76) {
-      // Realistic urban park grove with botanical trees & street lamp (far backdrop -> no shadow casting)
+      // Realistic urban park grove with fractal trees & street lamp (far backdrop -> no shadow casting)
       for (let i = 0; i < 2; i++) {
         const ox = i === 0 ? -1.4 : 1.5;
         const oz = i === 0 ? -1.4 : 1.5;
@@ -1123,24 +998,22 @@ export function buildV2BackdropSceneryProp(
       bulb.position.set(-side * 1.4, 4.3, 0);
       group.add(bulb);
     } else {
-      const body = new THREE.Mesh(new THREE.BoxGeometry(5.6, 4.2, 6.4), mats.brickWall);
-      body.position.set(0, 2.1, 0);
-      group.add(body);
-
-      const roof = new THREE.Mesh(new THREE.BoxGeometry(6.0, 0.45, 6.8), mats.creamPlaster);
-      roof.position.set(0, 4.4, 0);
-      group.add(roof);
-
-      const awning = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.22, 4.8), mats.awningRed);
-      awning.position.set(-side * 3.1, 2.7, 0);
-      awning.rotation.z = side * 0.25;
-      group.add(awning);
-
-      for (const wz of [-1.5, 1.5]) {
-        const win = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.25, 1.4), mats.windowWarm);
-        win.position.set(-side * 2.84, 1.75, wz);
-        group.add(win);
-      }
+      // Pre-compiled mixed-use corner café / neighborhood shop with glazed storefront & woven striped awning
+      const shopArch =
+        buildings.cornerShops[Math.floor(Math.random() * buildings.cornerShops.length)];
+      const shop = instantiateCompiledBuilding(
+        shopArch,
+        makeBuildingPalette(mats, buildings, {
+          wallPrimary: Math.random() < 0.55 ? mats.brickWall : mats.buildingTerracotta,
+          wallSecondary: mats.creamPlaster,
+          roof: mats.roofTile,
+          awning: Math.random() < 0.6 ? buildings.stripedAwningMat : buildings.stripedAwningTealMat,
+        }),
+        false,
+        true,
+      );
+      shop.rotation.y = roadFaceRotY;
+      group.add(shop);
     }
   } else if (biome === 'forest') {
     if (r < 0.5) {
@@ -1179,50 +1052,51 @@ export function buildV2BackdropSceneryProp(
       rock.position.set(-side * 2.1, 0.55, 0.6);
       group.add(rock);
     } else {
-      const cabin = new THREE.Mesh(new THREE.BoxGeometry(4.4, 2.8, 4.8), mats.barkLight);
-      cabin.position.set(0, 1.4, 0);
+      // Pre-compiled alpine timber woodland cabin with river-stone plinth, overhanging gables & hearth chimney
+      const cabinArch =
+        buildings.forestCabins[Math.floor(Math.random() * buildings.forestCabins.length)];
+      const cabin = instantiateCompiledBuilding(
+        cabinArch,
+        makeBuildingPalette(mats, buildings, {
+          wood: mats.barkLight,
+          wallSecondary: mats.stone,
+          plinthStone: mats.stoneDark,
+          roof: mats.barkDark,
+          trim: mats.woodFence,
+        }),
+        false,
+        true,
+      );
+      cabin.rotation.y = roadFaceRotY;
       group.add(cabin);
 
-      const roof = new THREE.Mesh(new THREE.ConeGeometry(3.7, 2.0, 4), mats.barkDark);
-      roof.position.set(0, 3.75, 0);
-      roof.rotation.y = Math.PI / 4;
-      group.add(roof);
-
-      const win = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.9, 1.0), mats.windowWarm);
-      win.position.set(-side * 2.24, 1.5, 0.4);
-      group.add(win);
-
       const pine = buildV2PineTree(foliage, mats, 1.15, false);
-      pine.position.set(-side * 1.3, 0, -3.1);
+      pine.position.set(-side * 1.3, 0, -3.5);
       group.add(pine);
     }
   } else {
     if (r < 0.54) {
+      // Pre-compiled compound residential villa / cottage with shuttered windows, chimney & yard tree
+      const houseArch =
+        buildings.residentialHouses[Math.floor(Math.random() * buildings.residentialHouses.length)];
       const bodyMat =
         Math.random() < 0.45
           ? mats.creamPlaster
           : Math.random() < 0.5
             ? mats.buildingTerracotta
             : mats.buildingSoftBlue;
-      const house = new THREE.Mesh(new THREE.BoxGeometry(4.8, 3.8, 5.2), bodyMat);
-      house.position.set(0, 1.9, 0);
+      const house = instantiateCompiledBuilding(
+        houseArch,
+        makeBuildingPalette(mats, buildings, {
+          wallPrimary: bodyMat,
+          wallSecondary: bodyMat === mats.creamPlaster ? mats.brickWall : mats.creamPlaster,
+          roof: Math.random() < 0.58 ? mats.roofTile : mats.roofSlate,
+        }),
+        false,
+        true,
+      );
+      house.rotation.y = roadFaceRotY;
       group.add(house);
-
-      const roofMat = Math.random() < 0.55 ? mats.roofTile : mats.roofSlate;
-      const roof = new THREE.Mesh(new THREE.ConeGeometry(4.0, 2.3, 4), roofMat);
-      roof.position.set(0, 4.9, 0);
-      roof.rotation.y = Math.PI / 4;
-      group.add(roof);
-
-      const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.65, 1.4, 0.65), mats.brickWall);
-      chimney.position.set(side * 1.1, 5.2, -1.0);
-      group.add(chimney);
-
-      for (const wz of [-1.1, 1.1]) {
-        const win = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.0, 1.0), mats.windowWarm);
-        win.position.set(-side * 2.44, 2.2, wz);
-        group.add(win);
-      }
 
       const yardTree = buildV2BroadleafTree(
         foliage,
@@ -1231,7 +1105,7 @@ export function buildV2BackdropSceneryProp(
         1.05,
         false,
       );
-      yardTree.position.set(-side * 1.5, 0, 3.5);
+      yardTree.position.set(-side * 1.6, 0, 3.8);
       group.add(yardTree);
     } else if (r < 0.82) {
       const mound = new THREE.Mesh(new THREE.SphereGeometry(3.4, 12, 8), mats.hillGrass);
@@ -1254,24 +1128,22 @@ export function buildV2BackdropSceneryProp(
       lamp.position.set(-side * 1.6, 3.92, 0.2);
       group.add(lamp);
     } else {
-      const shop = new THREE.Mesh(new THREE.BoxGeometry(5.0, 4.0, 5.6), mats.creamPlaster);
-      shop.position.set(0, 2.0, 0);
+      // Pre-compiled cozy neighborhood bakery / café with striped awning & recessed display bays
+      const shopArch =
+        buildings.cornerShops[Math.floor(Math.random() * buildings.cornerShops.length)];
+      const shop = instantiateCompiledBuilding(
+        shopArch,
+        makeBuildingPalette(mats, buildings, {
+          wallPrimary: mats.creamPlaster,
+          wallSecondary: mats.buildingTerracotta,
+          roof: mats.roofTile,
+          awning: Math.random() < 0.5 ? buildings.stripedAwningMat : buildings.stripedAwningTealMat,
+        }),
+        false,
+        true,
+      );
+      shop.rotation.y = roadFaceRotY;
       group.add(shop);
-
-      const roof = new THREE.Mesh(new THREE.BoxGeometry(5.4, 0.5, 6.0), mats.roofTile);
-      roof.position.set(0, 4.2, 0);
-      group.add(roof);
-
-      const awning = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.2, 4.4), mats.awningRed);
-      awning.position.set(-side * 2.85, 2.45, 0);
-      awning.rotation.z = side * 0.26;
-      group.add(awning);
-
-      for (const wz of [-1.2, 1.2]) {
-        const win = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.15, 1.35), mats.windowWarm);
-        win.position.set(-side * 2.54, 1.55, wz);
-        group.add(win);
-      }
     }
   }
 

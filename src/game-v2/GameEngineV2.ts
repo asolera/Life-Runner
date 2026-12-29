@@ -6,7 +6,7 @@ import {
   evaluateTimeOfDay,
   evaluateWeatherAtDistance,
 } from '../game/biomes';
-import { animatePlayer, createPlayerModel, type PlayerRig } from '../game/playerModel';
+import { animatePlayer, type PlayerRig } from '../game/playerModel';
 import type {
   BiomeId,
   CollectibleKind,
@@ -20,9 +20,6 @@ import type {
 } from '../game/types';
 import {
   buildBoostPad,
-  buildCollectible,
-  buildObstacle,
-  buildSchoolGateArch,
   createWorldMaterials,
   type BoostPadEntity,
   type CollectibleEntity,
@@ -46,7 +43,6 @@ import {
   buildV2BackdropSceneryProp,
   buildV2SceneryProp,
   createV2FoliageLibrary,
-  enhanceV2ForestObstacle,
   type V2FoliageLibrary,
 } from './v2Foliage';
 import {
@@ -55,10 +51,29 @@ import {
   type V2VehicleAssetLibrary,
 } from './v2Vehicles';
 import {
+  buildV2Obstacle,
+  createV2ObstacleLibrary,
+  type V2ObstacleAssetLibrary,
+} from './v2Obstacles';
+import {
+  buildV2Collectible,
+  createV2CollectibleLibrary,
+  type V2CollectibleAssetLibrary,
+} from './v2Collectibles';
+import { createV2PlayerModel, type V2PlayerBundle } from './v2PlayerModel';
+import {
+  buildV2SchoolGateArch,
+  createV2BuildingLibrary,
+  type V2BuildingLibrary,
+} from './v2Buildings';
+import {
+  createV2RoadSurfaceSystem,
+  type V2RoadSurfaceSystem,
+} from './v2RoadSurface';
+import {
   AtmosphericMotesSystem,
   createVolumetricLampConeMaterial,
   enhanceV2Materials,
-  enhanceV2PlayerFur,
   prepareV2Group,
 } from './worldEnhancements';
 
@@ -75,6 +90,10 @@ interface V2PrebuiltAssets {
   materials: WorldMaterialLibrary;
   vehicleAssets: V2VehicleAssetLibrary;
   foliageLib: V2FoliageLibrary;
+  obstacleLib: V2ObstacleAssetLibrary;
+  collectibleLib: V2CollectibleAssetLibrary;
+  buildingLib: V2BuildingLibrary;
+  roadSurface: V2RoadSurfaceSystem;
   instanceScatter: V2InstanceScatterSystem;
 }
 
@@ -95,7 +114,7 @@ function yieldFrame(): Promise<void> {
  * 6. High-Res Soft Shadows   12. Filmic Color Correction & Split-Toning
  */
 
-const HIGH_SCORE_STORAGE_KEY = 'coelha_runner_highscore_v1';
+const HIGH_SCORE_STORAGE_KEY = 'coelha_runner_highscore_v2';
 
 const LANE_WIDTH = 2.4;
 const START_SPEED = 16.0;
@@ -227,14 +246,22 @@ export class GameEngineV2 {
   private materials: WorldMaterialLibrary;
   private vehicleAssets: V2VehicleAssetLibrary;
   private foliageLib: V2FoliageLibrary;
+  private obstacleLib: V2ObstacleAssetLibrary;
+  private collectibleLib: V2CollectibleAssetLibrary;
+  private buildingLib: V2BuildingLibrary;
+  private roadSurface: V2RoadSurfaceSystem;
   private sound: SoundEffects;
 
   private roadMaterial: THREE.MeshStandardMaterial;
+  private roadScrollY = 0;
+  private roadWetness = 0;
+  private forestWeight = 0;
   private curbMaterial: THREE.MeshStandardMaterial;
   private sideGroundMaterial: THREE.MeshStandardMaterial;
   private roadMesh: THREE.Mesh;
   private bendableTrackMeshes: BendableTrackMesh[] = [];
 
+  private playerBundle: V2PlayerBundle;
   private player: PlayerRig;
   private obstacles: ObstacleEntity[] = [];
   private collectibles: CollectibleEntity[] = [];
@@ -419,7 +446,7 @@ export class GameEngineV2 {
     }
     const foliageLib = createV2FoliageLibrary(v2Textures, maxAniso);
 
-    report(84, 'Espalhando gramado, pedrinhas e floresta 3D...');
+    report(79, 'Esculpindo gatos, troncos, buracos, barreiras e cercas 3D...');
     await yieldFrame();
     if (isCancelled?.()) {
       foliageLib.dispose();
@@ -430,12 +457,78 @@ export class GameEngineV2 {
       renderer.dispose();
       return null;
     }
+    const obstacleLib = createV2ObstacleLibrary(v2Textures, foliageLib, maxAniso);
+
+    report(81, 'Esculpindo itens de pontuação e a coelha Life 3D...');
+    await yieldFrame();
+    if (isCancelled?.()) {
+      obstacleLib.dispose();
+      foliageLib.dispose();
+      vehicleAssets.dispose();
+      materials.dispose();
+      v2Textures.dispose();
+      envRenderTarget.dispose();
+      renderer.dispose();
+      return null;
+    }
+    const collectibleLib = createV2CollectibleLibrary(v2Textures, maxAniso);
+
+    report(84, 'Compilando prédios e arquitetura procedural 3D...');
+    await yieldFrame();
+    if (isCancelled?.()) {
+      collectibleLib.dispose();
+      obstacleLib.dispose();
+      foliageLib.dispose();
+      vehicleAssets.dispose();
+      materials.dispose();
+      v2Textures.dispose();
+      envRenderTarget.dispose();
+      renderer.dispose();
+      return null;
+    }
+    const buildingLib = createV2BuildingLibrary(v2Textures, maxAniso);
+
+    report(87, 'Gerando asfalto urbano, estrada de terra e poças PBR...');
+    await yieldFrame();
+    if (isCancelled?.()) {
+      buildingLib.dispose();
+      collectibleLib.dispose();
+      obstacleLib.dispose();
+      foliageLib.dispose();
+      vehicleAssets.dispose();
+      materials.dispose();
+      v2Textures.dispose();
+      envRenderTarget.dispose();
+      renderer.dispose();
+      return null;
+    }
+    const roadSurface = createV2RoadSurfaceSystem(maxAniso);
+
+    report(90, 'Plantando gramado 3D, flores silvestres e floresta...');
+    await yieldFrame();
+    if (isCancelled?.()) {
+      roadSurface.dispose();
+      buildingLib.dispose();
+      collectibleLib.dispose();
+      obstacleLib.dispose();
+      foliageLib.dispose();
+      vehicleAssets.dispose();
+      materials.dispose();
+      v2Textures.dispose();
+      envRenderTarget.dispose();
+      renderer.dispose();
+      return null;
+    }
     const instanceScatter = new V2InstanceScatterSystem(v2Textures, foliageLib);
 
-    report(91, 'Montando cena, reflexo planar e pós-processamento...');
+    report(93, 'Montando cena, reflexo planar e pós-processamento...');
     await yieldFrame();
     if (isCancelled?.()) {
       instanceScatter.dispose();
+      roadSurface.dispose();
+      buildingLib.dispose();
+      collectibleLib.dispose();
+      obstacleLib.dispose();
       foliageLib.dispose();
       vehicleAssets.dispose();
       materials.dispose();
@@ -453,6 +546,10 @@ export class GameEngineV2 {
       materials,
       vehicleAssets,
       foliageLib,
+      obstacleLib,
+      collectibleLib,
+      buildingLib,
+      roadSurface,
       instanceScatter,
     });
 
@@ -541,9 +638,13 @@ export class GameEngineV2 {
     this.materials = prebuilt.materials;
     this.vehicleAssets = prebuilt.vehicleAssets;
     this.foliageLib = prebuilt.foliageLib;
+    this.obstacleLib = prebuilt.obstacleLib;
+    this.collectibleLib = prebuilt.collectibleLib;
+    this.buildingLib = prebuilt.buildingLib;
+    this.roadSurface = prebuilt.roadSurface;
     this.lampConeMat = createVolumetricLampConeMaterial();
 
-    // 7. PBR Normal + Roughness + AO Road, Curbs, Side Terrain & Planar Road Reflection Overlay
+    // 7. PBR Dual-Surface Road (Urban Asphalt + Forest Dirt/Mud Trail), Curbs, Side Terrain & Wet Puddle Reflections
     this.sideGroundMaterial = new THREE.MeshStandardMaterial({
       map: this.v2Textures.sideGround.map,
       normalMap: this.v2Textures.sideGround.normalMap,
@@ -565,18 +666,7 @@ export class GameEngineV2 {
     this.scene.add(sideGround);
     this.registerBendableTrackMesh(sideGround);
 
-    this.roadMaterial = new THREE.MeshStandardMaterial({
-      map: this.v2Textures.road.map,
-      normalMap: this.v2Textures.road.normalMap,
-      normalScale: new THREE.Vector2(0.95, 0.95),
-      roughnessMap: this.v2Textures.road.roughnessMap,
-      aoMap: this.v2Textures.road.aoMap,
-      aoMapIntensity: 0.82,
-      color: schoolPalette.roadColor.clone(),
-      roughness: 0.95,
-      metalness: 0.06,
-      envMapIntensity: 1.2,
-    });
+    this.roadMaterial = this.roadSurface.material;
     this.roadMesh = new THREE.Mesh(
       ensureAoUv(new THREE.PlaneGeometry(7.6, 175, 4, 48)),
       this.roadMaterial,
@@ -587,9 +677,10 @@ export class GameEngineV2 {
     this.scene.add(this.roadMesh);
     this.registerBendableTrackMesh(this.roadMesh);
 
-    // Planar Road Reflection Overlay (true mirrored virtual camera pass on hardware WebGL!)
+    // Planar Rain-Puddle Reflection Overlay (strictly active ONLY during rain, shared puddle masks!)
     this.planarReflection = new PlanarRoadReflection(
-      this.v2Textures.roadPuddleMask,
+      this.roadSurface.asphaltDataTex,
+      this.roadSurface.dirtDataTex,
       !this.isSoftwareGl,
     );
     this.scene.add(this.planarReflection.overlayMesh);
@@ -621,9 +712,9 @@ export class GameEngineV2 {
       this.registerBendableTrackMesh(curb);
     });
 
-    // 8. Player bunny rig + V2 fur bump/roughness + soft feathered contact shadow
-    this.player = createPlayerModel(this.v2Textures.contactShadowTexture);
-    enhanceV2PlayerFur(this.player.root, this.v2Textures);
+    // 8. Anatomically sculpted V2 bunny rig (velvet fur sheen, cupped ears, whiskers & 3-toed paws)
+    this.playerBundle = createV2PlayerModel(this.v2Textures.contactShadowTexture, this.v2Textures);
+    this.player = this.playerBundle.rig;
     this.scene.add(this.player.root);
     this.scene.add(this.player.contactShadow);
 
@@ -684,6 +775,23 @@ export class GameEngineV2 {
       warmupGroup.position.set(0, -50, -30);
       const warmupCar = buildV2HighPolyCar('car_static', 0, this.vehicleAssets, this.materials);
       warmupGroup.add(warmupCar.group);
+      const warmupCat = buildV2Obstacle(
+        'cat_orange',
+        0,
+        'home',
+        this.materials,
+        this.foliageLib,
+        this.obstacleLib,
+      );
+      warmupGroup.add(warmupCat.group);
+      const warmupBerry = buildV2Collectible(
+        'shiny_strawberry',
+        0,
+        2.2,
+        this.materials,
+        this.collectibleLib,
+      );
+      warmupGroup.add(warmupBerry.group);
       warmupGroup.add(new THREE.Mesh(this.foliageLib.pineBoughGeo, this.foliageLib.pineBoughMat));
       warmupGroup.add(new THREE.Mesh(this.foliageLib.leafCardGeo, this.foliageLib.broadleafAutumnMat));
       this.scene.add(warmupGroup);
@@ -824,11 +932,15 @@ export class GameEngineV2 {
     this.pelletMat?.dispose();
     this.splashGeo?.dispose();
     this.splashMat?.dispose();
+    this.playerBundle.dispose();
     this.vehicleAssets.dispose();
+    this.obstacleLib.dispose();
+    this.collectibleLib.dispose();
     this.foliageLib.dispose();
+    this.buildingLib.dispose();
+    this.roadSurface.dispose();
     this.v2Textures.dispose();
     this.materials.dispose();
-    this.roadMaterial.dispose();
     this.curbMaterial.dispose();
     this.sideGroundMaterial.dispose();
     this.envRenderTarget?.dispose();
@@ -854,6 +966,7 @@ export class GameEngineV2 {
     this.easterEggTime = 0;
     this.sound.playJump();
     this.spawnDustBurst(this.playerX, 0.12, 0.1, 8, 0xe8dfd1);
+    this.spawnBunnyPellets();
   }
 
   private triggerEasterEgg(): void {
@@ -943,6 +1056,8 @@ export class GameEngineV2 {
     this.player.contactShadow.visible = true;
 
     this.rainIntensity = 0;
+    this.roadWetness = 0;
+    this.forestWeight = 0;
     this.stormIntensity = 0;
     this.currentWeather = 'clear';
     this.currentTimeOfDay = 'day';
@@ -967,8 +1082,7 @@ export class GameEngineV2 {
     }
     this.fog.near = 40;
     this.fog.far = 114;
-    this.roadMaterial.roughness = 0.95;
-    this.roadMaterial.metalness = 0.06;
+    this.roadMaterial.envMapIntensity = 0.28;
     this.sunLight.intensity = 1.85;
     this.hemiLight.intensity = 0.88;
     this.sound.setRainLevel(0);
@@ -1066,8 +1180,8 @@ export class GameEngineV2 {
   }
 
   private populateInitialScenery(): void {
-    const gate = buildSchoolGateArch(this.materials);
-    prepareV2Group(gate, this.materials, this.lampConeMat);
+    const gate = buildV2SchoolGateArch(this.materials, this.buildingLib);
+    prepareV2Group(gate, this.materials);
     gate.position.set(0, 0, -14);
     this.scene.add(gate);
     this.scenery.push({ group: gate, baseX: 0, z: -14 });
@@ -1082,7 +1196,14 @@ export class GameEngineV2 {
 
   private spawnSceneryPairAt(z: number, biome: BiomeId): void {
     ([-1, 1] as const).forEach((side) => {
-      const prop = buildV2SceneryProp(biome, side, this.materials, this.foliageLib);
+      const prop = buildV2SceneryProp(
+        biome,
+        side,
+        this.materials,
+        this.foliageLib,
+        this.buildingLib,
+        this.obstacleLib,
+      );
       prepareV2Group(prop, this.materials, this.lampConeMat);
       const lateralOffset = 5.5 + Math.random() * 1.1;
       const baseX = side * lateralOffset;
@@ -1098,7 +1219,13 @@ export class GameEngineV2 {
 
   private spawnBackdropPairAt(z: number, biome: BiomeId): void {
     ([-1, 1] as const).forEach((side) => {
-      const prop = buildV2BackdropSceneryProp(biome, side, this.materials, this.foliageLib);
+      const prop = buildV2BackdropSceneryProp(
+        biome,
+        side,
+        this.materials,
+        this.foliageLib,
+        this.buildingLib,
+      );
       prepareV2Group(prop, this.materials, this.lampConeMat);
       const lateralOffset = 13.5 + Math.random() * 5.2;
       const baseX = side * lateralOffset;
@@ -1110,7 +1237,13 @@ export class GameEngineV2 {
       this.backdropScenery.push({ group: prop, baseX, z: propZ });
 
       if (Math.random() < 0.42) {
-        const farProp = buildV2BackdropSceneryProp(biome, side, this.materials, this.foliageLib);
+        const farProp = buildV2BackdropSceneryProp(
+          biome,
+          side,
+          this.materials,
+          this.foliageLib,
+          this.buildingLib,
+        );
         prepareV2Group(farProp, this.materials);
         const farX = side * (22.0 + Math.random() * 6.0);
         const farZ = z + (Math.random() - 0.5) * 3.8;
@@ -1144,9 +1277,15 @@ export class GameEngineV2 {
     }
 
     if (safeObstacleKind) {
-      const obs = buildObstacle(safeObstacleKind, safeLane, biome, this.materials);
+      const obs = buildV2Obstacle(
+        safeObstacleKind,
+        safeLane,
+        biome,
+        this.materials,
+        this.foliageLib,
+        this.obstacleLib,
+      );
       prepareV2Group(obs.group, this.materials);
-      enhanceV2ForestObstacle(obs.group, safeObstacleKind, biome, this.foliageLib);
       obs.group.position.set(safeLane * LANE_WIDTH, 0, spawnZ);
       this.scene.add(obs.group);
       this.obstacles.push(obs);
@@ -1185,10 +1324,16 @@ export class GameEngineV2 {
       const obs =
         kind === 'car_static' || kind === 'car_moving'
           ? buildV2HighPolyCar(kind, lane, this.vehicleAssets, this.materials)
-          : buildObstacle(kind, lane, biome, this.materials);
+          : buildV2Obstacle(
+              kind,
+              lane,
+              biome,
+              this.materials,
+              this.foliageLib,
+              this.obstacleLib,
+            );
       if (kind !== 'car_static' && kind !== 'car_moving') {
         prepareV2Group(obs.group, this.materials);
-        enhanceV2ForestObstacle(obs.group, kind, biome, this.foliageLib);
       }
       obs.group.position.set(lane * LANE_WIDTH, 0, spawnZ);
       this.scene.add(obs.group);
@@ -1267,7 +1412,7 @@ export class GameEngineV2 {
   }
 
   private spawnCollectible(kind: CollectibleKind, lane: number, y: number, z: number): void {
-    const entity = buildCollectible(kind, lane, y, this.materials);
+    const entity = buildV2Collectible(kind, lane, y, this.materials, this.collectibleLib);
     const baseX = lane * LANE_WIDTH;
     entity.group.position.set(baseX, 0, z);
     this.applyCurveToObject(entity.group, baseX, z);
@@ -1338,13 +1483,37 @@ export class GameEngineV2 {
     this.fog.near = THREE.MathUtils.lerp(40, 23, fogTightness);
     this.fog.far = THREE.MathUtils.lerp(114, 78, fogTightness);
 
-    // 2. Road PBR Wetness (normal flattening + lower roughness + higher env reflections when wet!)
-    this.roadMaterial.roughness = THREE.MathUtils.lerp(0.95, 0.28, this.rainIntensity);
-    this.roadMaterial.metalness = THREE.MathUtils.lerp(0.06, 0.24, this.rainIntensity);
-    const roadNormalStrength = THREE.MathUtils.lerp(0.95, 0.45, this.rainIntensity);
-    this.roadMaterial.normalScale.set(roadNormalStrength, roadNormalStrength);
-    this.roadMaterial.color.copy(fromCfg.roadColor).lerp(toCfg.roadColor, t);
+    // 2. Physically-Based Dual-Surface Road (Dry Matte Asphalt <-> Forest Dirt Trail + Wet Puddles & Mud)
+    const fw =
+      (blend.currentBiome === 'forest' ? 1 - t : 0) +
+      (blend.nextBiome === 'forest' ? t : 0);
+    this.forestWeight = fw;
+
+    if (dt > 0) {
+      const wetRate = this.rainIntensity > this.roadWetness ? 0.95 : 0.42;
+      this.roadWetness = THREE.MathUtils.damp(this.roadWetness, this.rainIntensity, wetRate, dt);
+      if (this.rainIntensity < 0.005 && this.roadWetness < 0.008) {
+        this.roadWetness = 0;
+      }
+    } else {
+      this.roadWetness = this.rainIntensity;
+    }
+
+    this.roadSurface.uniforms.uRoadScrollY.value = this.roadScrollY;
+    this.roadSurface.uniforms.uForestWeight.value = fw;
+    this.roadSurface.uniforms.uWetness.value = this.roadWetness;
+    this.roadSurface.uniforms.uRainIntensity.value = this.rainIntensity;
+    this.roadSurface.uniforms.uTime.value = this.idleTime;
+
+    // Keep dry asphalt & dry dirt strictly matte (low HDRI specular glare); boost reflections ONLY when wet!
+    this.roadMaterial.envMapIntensity = THREE.MathUtils.lerp(
+      0.26,
+      1.12 - fw * 0.28,
+      this.roadWetness,
+    );
+
     this.curbMaterial.color.copy(fromCfg.curbColor).lerp(toCfg.curbColor, t);
+    this.curbMaterial.roughness = THREE.MathUtils.lerp(0.92, 0.56, this.roadWetness * (1 - fw * 0.35));
     this.sideGroundMaterial.color.copy(fromCfg.sideGroundColor).lerp(toCfg.sideGroundColor, t);
 
     // 3. Sun / Moon directional position & atmospheric lighting
@@ -1408,8 +1577,10 @@ export class GameEngineV2 {
 
     this.planarReflection.updateUniforms(
       this.idleTime,
-      this.v2Textures.road.map.offset.y,
+      this.roadScrollY,
+      this.roadWetness,
       this.rainIntensity,
+      fw,
       this.fog.color,
       this.fog.near,
       this.fog.far,
@@ -1798,7 +1969,7 @@ export class GameEngineV2 {
     this.pelletGeo = geo;
     this.pelletMat = mat;
 
-    for (let i = 0; i < 18; i++) {
+    for (let i = 0; i < 28; i++) {
       const mesh = new THREE.Mesh(geo, mat);
       mesh.visible = false;
       this.scene.add(mesh);
@@ -1973,12 +2144,9 @@ export class GameEngineV2 {
       this.distanceScoreAccum -= whole;
     }
 
-    // Scroll all synced road & side-ground PBR maps (albedo, normal, roughness, AO!)
+    // Scroll synced dual-surface road shader & side-ground PBR maps
     const roadDeltaUv = stepDist * 0.08;
-    this.v2Textures.road.map.offset.y += roadDeltaUv;
-    this.v2Textures.road.normalMap.offset.y += roadDeltaUv;
-    this.v2Textures.road.roughnessMap.offset.y += roadDeltaUv;
-    this.v2Textures.road.aoMap.offset.y += roadDeltaUv;
+    this.roadScrollY += roadDeltaUv;
 
     const groundDeltaUv = stepDist * 0.114;
     this.v2Textures.sideGround.map.offset.y += groundDeltaUv;
@@ -2036,13 +2204,16 @@ export class GameEngineV2 {
         this.isGrounded = true;
         this.easterEggKind = null;
         this.easterEggTime = 0;
-        this.spawnDustBurst(
-          this.playerX,
-          0.1,
-          0.1,
-          6,
-          this.rainIntensity > 0.25 ? 0xbae6fd : 0xe0d4c2,
-        );
+        const isForestTrail = this.forestWeight > 0.5;
+        const landingDustColor =
+          this.roadWetness > 0.22
+            ? isForestTrail
+              ? 0x5c422c
+              : 0xbae6fd
+            : isForestTrail
+              ? 0xb58d63
+              : 0xd9d2c7;
+        this.spawnDustBurst(this.playerX, 0.1, 0.1, 6, landingDustColor);
 
         if (this.fastFallQueuedSlide) {
           this.fastFallQueuedSlide = false;
@@ -2063,15 +2234,16 @@ export class GameEngineV2 {
     if (this.isGrounded && !this.isSliding) {
       this.dustTimer -= dt;
       if (this.dustTimer <= 0) {
+        const isForestTrail = this.forestWeight > 0.5;
         if (this.boostTimer > 0) {
           this.dustTimer = 0.08;
           this.spawnDustBurst(this.playerX, 0.12, 0.42, 2, 0x38bdf8);
-        } else if (this.rainIntensity > 0.25) {
+        } else if (this.roadWetness > 0.22) {
           this.dustTimer = 0.14;
-          this.spawnDustBurst(this.playerX, 0.09, 0.38, 2, 0xbae6fd);
+          this.spawnDustBurst(this.playerX, 0.09, 0.38, 2, isForestTrail ? 0x5c422c : 0xbae6fd);
         } else {
           this.dustTimer = 0.22;
-          this.spawnDustBurst(this.playerX, 0.08, 0.38, 2, 0xd9cbb6);
+          this.spawnDustBurst(this.playerX, 0.08, 0.38, 2, isForestTrail ? 0xb58d63 : 0xd4cec4);
         }
       }
     }
