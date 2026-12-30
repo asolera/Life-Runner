@@ -4,19 +4,13 @@ import {
   ArrowLeftRight,
   ArrowUp,
   CheckCircle2,
-  CloudLightning,
-  CloudRain,
   HelpCircle,
   Home,
   Loader2,
-  Moon,
   Music,
   Play,
   RotateCcw,
-  School,
   Sparkles,
-  Sunset,
-  Trees,
   Trophy,
   Volume2,
   VolumeX,
@@ -27,7 +21,7 @@ import lifeIllustrationUrl from './assets/images/life_bunny_illustration_1797963
 import { GoogleLogo, LeaderboardModal } from './components/LeaderboardModal';
 import { useFirebaseAuth } from './context/FirebaseContext';
 import { GameEngine } from './game/GameEngine';
-import type { BiomeId, FloatingFeedback, HudSnapshot } from './game/types';
+import type { FloatingFeedback, HudSnapshot } from './game/types';
 import { GameEngineV2, type V2LoadProgress } from './game-v2/GameEngineV2';
 import {
   fetchLeaderboardTop,
@@ -54,16 +48,6 @@ const INITIAL_HUD: HudSnapshot = {
 };
 
 const SWIPE_THRESHOLD_PX = 28;
-
-function BiomeIcon({ biome }: { biome: BiomeId }) {
-  if (biome === 'forest') {
-    return <Trees className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />;
-  }
-  if (biome === 'home') {
-    return <Home className="w-4 h-4 text-amber-300 shrink-0" aria-hidden="true" />;
-  }
-  return <School className="w-4 h-4 text-sky-300 shrink-0" aria-hidden="true" />;
-}
 
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
@@ -725,26 +709,8 @@ export default function App() {
             </div>
           </div>
 
-          {/* Discreet Biome Indicator & Action Icons (Help, Music, SFX) */}
+          {/* Action Icons (Music, SFX, Help) */}
           <div className="flex items-center gap-1.5">
-            <div className="flex items-center gap-1.5 rounded-xl bg-[#1b1816]/82 px-2.5 sm:px-3 py-2 border border-white/10">
-              <BiomeIcon biome={hud.biome} />
-              <span className="text-xs sm:text-sm font-semibold text-stone-100 whitespace-nowrap">
-                {hud.biomeLabel}
-              </span>
-              {hud.timeOfDay === 'sunset' && (
-                <Sunset className="w-4 h-4 text-orange-300 shrink-0" aria-label="Pôr do sol" />
-              )}
-              {hud.timeOfDay === 'night' && (
-                <Moon className="w-4 h-4 text-indigo-300 shrink-0" aria-label="Noite" />
-              )}
-              {hud.weather === 'light_rain' && (
-                <CloudRain className="w-4 h-4 text-sky-300 shrink-0" aria-label="Chuva fraca" />
-              )}
-              {hud.weather === 'storm' && (
-                <CloudLightning className="w-4 h-4 text-amber-300 shrink-0" aria-label="Tempestade com raios" />
-              )}
-            </div>
 
             <button
               type="button"
