@@ -1,0 +1,152 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Hardened Global Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- Entity Validation Blueprint (Anti-Update-Gap) ---
+    function isValidLeaderboardEntry(data) {
+      return data.keys().hasAll([
+          'userId',
+          'displayName',
+          'photoURL',
+          'bestScore',
+          'veggiesCollected',
+          'biome',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'displayName',
+          'photoURL',
+          'bestScore',
+          'veggiesCollected',
+          'biome',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 60
+        && data.photoURL is string
+        && data.photoURL.size() <= 500
+        && (data.photoURL == '' || data.photoURL.matches('^https://.*'))
+        && data.bestScore is int
+        && data.bestScore >= 0
+        && data.bestScore <= 10000000
+        && data.veggiesCollected is int
+        && data.veggiesCollected >= 0
+        && data.veggiesCollected <= 100000
+        && data.biome is string
+        && data.biome.size() <= 16
+        && data.biome in ['school', 'forest', 'home']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Action Predicates for Leaderboard Updates ---
+    function isNewHighScoreAction() {
+      return incoming().bestScore > existing().bestScore
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'bestScore',
+          'veggiesCollected',
+          'biome',
+          'displayName',
+          'photoURL',
+          'updatedAt'
+        ]);
+    }
+
+    function isProfileSyncAction() {
+      return incoming().bestScore == existing().bestScore
+        && incoming().veggiesCollected == existing().veggiesCollected
+        && incoming().biome == existing().biome
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'photoURL',
+          'updatedAt'
+        ]);
+    }
+
+    // --- Collection: /leaderboard/{userId} (Life Runner V2) ---
+    match /leaderboard/{userId} {
+      allow get: if isSignedIn() && isValidId(userId);
+
+      allow list: if isSignedIn()
+        && request.query.limit <= 50
+        && resource.data.bestScore >= 0;
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidLeaderboardEntry(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidLeaderboardEntry(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isNewHighScoreAction() || isProfileSyncAction());
+
+      allow delete: if false;
+    }
+
+    // --- Collection: /leaderboard_v1/{userId} (Versão Original) ---
+    match /leaderboard_v1/{userId} {
+      allow get: if isSignedIn() && isValidId(userId);
+
+      allow list: if isSignedIn()
+        && request.query.limit <= 50
+        && resource.data.bestScore >= 0;
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidLeaderboardEntry(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidLeaderboardEntry(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isNewHighScoreAction() || isProfileSyncAction());
+
+      allow delete: if false;
+    }
+  }
+}

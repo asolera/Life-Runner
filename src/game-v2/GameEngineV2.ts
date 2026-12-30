@@ -2689,6 +2689,14 @@ export class GameEngineV2 {
     return { x: xPct, y: yPct };
   }
 
+  public syncHighScore(score: number): void {
+    const clean = Math.floor(score);
+    if (!Number.isFinite(clean) || clean <= this.highScore) return;
+    this.highScore = clean;
+    saveHighScore(this.highScore);
+    this.pushHud(true);
+  }
+
   private pushHud(force: boolean): void {
     const now = performance.now();
     if (!force && now - this.lastHudPushTime < 80) return;

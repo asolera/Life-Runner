@@ -1,0 +1,78 @@
+{
+  "entities": {
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public best-score ranking entry for a Google-authenticated Life Runner player (strictly free of PII such as email).",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Authentication UID matching the document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Public player display name shown on the leaderboard.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Public HTTPS avatar URL from Google profile, or empty string if unavailable.",
+          "minLength": 0,
+          "maxLength": 500,
+          "pattern": "^(|https://.*)$"
+        },
+        "bestScore": {
+          "type": "integer",
+          "description": "Highest verified run score achieved by the player (0 to 10,000,000)."
+        },
+        "veggiesCollected": {
+          "type": "integer",
+          "description": "Number of vegetables collected during the best-score run (0 to 100,000)."
+        },
+        "biome": {
+          "type": "string",
+          "description": "Biome reached during the best-score run.",
+          "enum": ["school", "forest", "home"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the player's leaderboard entry was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the player's leaderboard entry was last updated."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "photoURL",
+        "bestScore",
+        "veggiesCollected",
+        "biome",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/leaderboard/{userId}": {
+      "schema": {
+        "$ref": "#/entities/LeaderboardEntry"
+      },
+      "description": "Canonical per-player high-score document keyed by Firebase Auth UID for the Life Runner V2 global ranking."
+    },
+    "/leaderboard_v1/{userId}": {
+      "schema": {
+        "$ref": "#/entities/LeaderboardEntry"
+      },
+      "description": "Canonical per-player high-score document keyed by Firebase Auth UID for the Life Runner Original Version (V1) global ranking."
+    }
+  }
+}

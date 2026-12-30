@@ -3,10 +3,12 @@ import {
   ArrowDown,
   ArrowLeftRight,
   ArrowUp,
+  CheckCircle2,
   CloudLightning,
   CloudRain,
   HelpCircle,
   Home,
+  Loader2,
   Moon,
   Music,
   Play,
@@ -22,11 +24,20 @@ import {
   Zap,
 } from 'lucide-react';
 import lifeIllustrationUrl from './assets/images/life_bunny_illustration_1797963831480.jpg';
+import { GoogleLogo, LeaderboardModal } from './components/LeaderboardModal';
+import { useFirebaseAuth } from './context/FirebaseContext';
 import { GameEngine } from './game/GameEngine';
 import type { BiomeId, FloatingFeedback, HudSnapshot } from './game/types';
 import { GameEngineV2, type V2LoadProgress } from './game-v2/GameEngineV2';
+import {
+  fetchLeaderboardTop,
+  fetchMyLeaderboardEntry,
+  syncLeaderboardScore,
+  type GameVersion,
+  type LeaderboardEntry,
+} from './services/leaderboard';
 
-type GameVersion = 'v1' | 'v2';
+type CloudSaveStatus = 'idle' | 'saving' | 'saved_new' | 'kept_higher' | 'error';
 
 const INITIAL_HUD: HudSnapshot = {
   phase: 'menu',
@@ -58,7 +69,11 @@ export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<GameEngine | GameEngineV2 | null>(null);
 
+  const { user, authReady, authBusy, authError, signInWithGoogle, signOutUser, clearAuthError } =
+    useFirebaseAuth();
+
   const [gameVersion, setGameVersion] = useState<GameVersion>('v2');
+  const [rankingVersion, setRankingVersion] = useState<GameVersion>('v2');
   const [v2Loading, setV2Loading] = useState<V2LoadProgress | null>({
     percent: 4,
     label: 'Preparando Life Runner V2...',
@@ -67,16 +82,33 @@ export default function App() {
   const [sfxMuted, setSfxMuted] = useState(false);
   const [musicEnabled, setMusicEnabled] = useState(true);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [leaderboardOpen, setLeaderboardOpen] = useState(false);
   const [illustrationFailed, setIllustrationFailed] = useState(false);
+  const [avatarFailed, setAvatarFailed] = useState(false);
   const [feedbacks, setFeedbacks] = useState<FloatingFeedback[]>([]);
   const [webglError, setWebglError] = useState(false);
 
-  const helpOpenRef = useRef(false);
-  helpOpenRef.current = helpOpen;
+  const [leaderboardByVersion, setLeaderboardByVersion] = useState<
+    Record<GameVersion, LeaderboardEntry[]>
+  >({ v1: [], v2: [] });
+  const [myCloudByVersion, setMyCloudByVersion] = useState<
+    Record<GameVersion, LeaderboardEntry | null>
+  >({ v1: null, v2: null });
+  const [leaderboardLoading, setLeaderboardLoading] = useState(false);
+  const [leaderboardError, setLeaderboardError] = useState<string | null>(null);
+  const [cloudSaveStatus, setCloudSaveStatus] = useState<CloudSaveStatus>('idle');
+  const [savingLocalScore, setSavingLocalScore] = useState(false);
+
+  const modalOpenRef = useRef(false);
+  modalOpenRef.current = helpOpen || leaderboardOpen;
   const sfxMutedRef = useRef(false);
   sfxMutedRef.current = sfxMuted;
   const v2LoadingRef = useRef(false);
   v2LoadingRef.current = v2Loading !== null;
+  const lastSubmittedRunKeyRef = useRef<string | null>(null);
+  const runCounterRef = useRef(0);
+
+  const activeCloudEntry = myCloudByVersion[gameVersion];
 
   // Pointer gesture tracking ref (zero re-renders on touch drag)
   const gestureRef = useRef<{
@@ -113,6 +145,8 @@ export default function App() {
     setWebglError(false);
     setFeedbacks([]);
     setHud(INITIAL_HUD);
+    lastSubmittedRunKeyRef.current = null;
+    setCloudSaveStatus('idle');
 
     const callbacks = {
       onHudUpdate: (snapshot: HudSnapshot) => {
@@ -174,10 +208,144 @@ export default function App() {
     };
   }, [gameVersion, handleFeedback]);
 
-  // Pause 3D run automatically while Help modal is open
+  // Reset avatar fallback when user changes
   useEffect(() => {
-    engineRef.current?.setPaused(helpOpen);
-  }, [helpOpen]);
+    setAvatarFailed(false);
+  }, [user?.photoURL]);
+
+  // Load ranking list and user's entry for a specific version (V1 or V2)
+  const loadLeaderboardData = useCallback(
+    async (targetVersion: GameVersion) => {
+      if (!user) return;
+      setLeaderboardLoading(true);
+      setLeaderboardError(null);
+      try {
+        const [top, mine] = await Promise.all([
+          fetchLeaderboardTop(targetVersion),
+          fetchMyLeaderboardEntry(user.uid, targetVersion),
+        ]);
+        setLeaderboardByVersion((prev) => ({ ...prev, [targetVersion]: top }));
+        setMyCloudByVersion((prev) => ({ ...prev, [targetVersion]: mine }));
+        if (targetVersion === gameVersion && mine && mine.bestScore > 0) {
+          engineRef.current?.syncHighScore(mine.bestScore);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg.includes('Quota exceeded')) {
+          setLeaderboardError(
+            'Limite diário do banco de dados atingido. A cota reinicia amanhã (meia-noite no horário do Pacífico).',
+          );
+        } else {
+          setLeaderboardError('Não foi possível carregar o ranking agora. Tente novamente.');
+        }
+      } finally {
+        setLeaderboardLoading(false);
+      }
+    },
+    [user, gameVersion],
+  );
+
+  // Load user's personal cloud records for both V1 and V2 on auth ready
+  useEffect(() => {
+    if (!authReady) return;
+    if (!user) {
+      setLeaderboardByVersion({ v1: [], v2: [] });
+      setMyCloudByVersion({ v1: null, v2: null });
+      setLeaderboardError(null);
+      setCloudSaveStatus('idle');
+      return;
+    }
+
+    let cancelled = false;
+    Promise.all([
+      fetchMyLeaderboardEntry(user.uid, 'v2'),
+      fetchMyLeaderboardEntry(user.uid, 'v1'),
+    ])
+      .then(([mineV2, mineV1]) => {
+        if (cancelled) return;
+        setMyCloudByVersion({ v2: mineV2, v1: mineV1 });
+      })
+      .catch(() => {
+        // Non-blocking on initial background sync; modal surfaces retry UI
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user]);
+
+  // Keep active engine highScore synced with that version's cloud record
+  useEffect(() => {
+    if (!v2Loading && activeCloudEntry && activeCloudEntry.bestScore > 0) {
+      engineRef.current?.syncHighScore(activeCloudEntry.bestScore);
+    }
+  }, [v2Loading, gameVersion, activeCloudEntry]);
+
+  // Fetch leaderboard for selected tab whenever modal opens or tab changes
+  useEffect(() => {
+    if (leaderboardOpen && authReady && user) {
+      void loadLeaderboardData(rankingVersion);
+    }
+  }, [leaderboardOpen, rankingVersion, authReady, user, loadLeaderboardData]);
+
+  // Automatically save score to Firestore (active version's ranking) once per finished run
+  const submitCurrentRunScore = useCallback(
+    async (
+      targetUser: NonNullable<typeof user>,
+      targetVersion: GameVersion,
+      snapshot: HudSnapshot,
+      runKey: string,
+    ) => {
+      if (snapshot.score <= 0) return;
+      lastSubmittedRunKeyRef.current = runKey;
+      setCloudSaveStatus('saving');
+      try {
+        const result = await syncLeaderboardScore({
+          user: targetUser,
+          version: targetVersion,
+          score: snapshot.score,
+          veggiesCollected: snapshot.veggiesCollected,
+          biome: snapshot.biome,
+        });
+        if (result.bestScore > 0 && targetVersion === gameVersion) {
+          engineRef.current?.syncHighScore(result.bestScore);
+        }
+        setCloudSaveStatus(result.isNewCloudRecord ? 'saved_new' : 'kept_higher');
+        const mine = await fetchMyLeaderboardEntry(targetUser.uid, targetVersion);
+        setMyCloudByVersion((prev) => ({ ...prev, [targetVersion]: mine }));
+        if (result.isNewCloudRecord) {
+          const top = await fetchLeaderboardTop(targetVersion);
+          setLeaderboardByVersion((prev) => ({ ...prev, [targetVersion]: top }));
+        }
+      } catch (err) {
+        lastSubmittedRunKeyRef.current = null;
+        const msg = err instanceof Error ? err.message : '';
+        if (msg.includes('Quota exceeded')) {
+          setLeaderboardError(
+            'Limite diário do Firestore atingido. A cota reinicia amanhã (meia-noite no horário do Pacífico).',
+          );
+        }
+        setCloudSaveStatus('error');
+      }
+    },
+    [gameVersion],
+  );
+
+  useEffect(() => {
+    if (hud.phase !== 'gameover') {
+      setCloudSaveStatus('idle');
+      return;
+    }
+    if (!authReady || !user || hud.score <= 0) return;
+    const runKey = `${user.uid}:${gameVersion}:${runCounterRef.current}:${hud.score}`;
+    if (lastSubmittedRunKeyRef.current === runKey) return;
+    void submitCurrentRunScore(user, gameVersion, hud, runKey);
+  }, [hud, authReady, user, gameVersion, submitCurrentRunScore]);
+
+  // Pause 3D run automatically while Help or Ranking modal is open
+  useEffect(() => {
+    engineRef.current?.setPaused(helpOpen || leaderboardOpen);
+  }, [helpOpen, leaderboardOpen]);
 
   // Clear focus on Game Over so releasing Space/Enter never clicks a button accidentally
   useEffect(() => {
@@ -187,19 +355,25 @@ export default function App() {
   }, [hud.phase]);
 
   const handleStartOrRestart = useCallback(() => {
+    runCounterRef.current += 1;
+    lastSubmittedRunKeyRef.current = null;
+    setCloudSaveStatus('idle');
     setHelpOpen(false);
+    setLeaderboardOpen(false);
     setFeedbacks([]);
     engineRef.current?.startGame();
   }, []);
 
   const handleReturnToMenu = useCallback(() => {
     setHelpOpen(false);
+    setLeaderboardOpen(false);
     setFeedbacks([]);
     engineRef.current?.returnToMenu();
   }, []);
 
   const handleToggleVersion = useCallback(() => {
     setHelpOpen(false);
+    setLeaderboardOpen(false);
     setFeedbacks([]);
     setGameVersion((prev) => (prev === 'v1' ? 'v2' : 'v1'));
   }, []);
@@ -221,6 +395,7 @@ export default function App() {
   }, []);
 
   const handleOpenHelp = useCallback(() => {
+    setLeaderboardOpen(false);
     setHelpOpen(true);
   }, []);
 
@@ -228,19 +403,69 @@ export default function App() {
     setHelpOpen(false);
   }, []);
 
-  // Desktop keyboard controls (Arrows / WASD + Space + Escape for Help modal)
+  const handleOpenLeaderboard = useCallback(() => {
+    clearAuthError();
+    setHelpOpen(false);
+    setRankingVersion(gameVersion);
+    setLeaderboardOpen(true);
+  }, [clearAuthError, gameVersion]);
+
+  const handleCloseLeaderboard = useCallback(() => {
+    setLeaderboardOpen(false);
+  }, []);
+
+  const handleGoogleSignIn = useCallback(async () => {
+    const signedInUser = await signInWithGoogle();
+    if (signedInUser && hud.phase === 'gameover' && hud.score > 0) {
+      const runKey = `${signedInUser.uid}:${gameVersion}:${runCounterRef.current}:${hud.score}`;
+      if (lastSubmittedRunKeyRef.current !== runKey) {
+        void submitCurrentRunScore(signedInUser, gameVersion, hud, runKey);
+      }
+    }
+  }, [signInWithGoogle, hud, gameVersion, submitCurrentRunScore]);
+
+  const handleUploadLocalScore = useCallback(async () => {
+    if (!user || hud.highScore <= 0 || rankingVersion !== gameVersion) return;
+    setSavingLocalScore(true);
+    setLeaderboardError(null);
+    try {
+      await syncLeaderboardScore({
+        user,
+        version: gameVersion,
+        score: hud.highScore,
+        veggiesCollected: hud.veggiesCollected,
+        biome: hud.biome,
+      });
+      await loadLeaderboardData(gameVersion);
+    } catch {
+      setLeaderboardError('Não foi possível enviar seu recorde local agora. Tente novamente.');
+    } finally {
+      setSavingLocalScore(false);
+    }
+  }, [
+    user,
+    hud.highScore,
+    hud.veggiesCollected,
+    hud.biome,
+    rankingVersion,
+    gameVersion,
+    loadLeaderboardData,
+  ]);
+
+  // Desktop keyboard controls (Arrows / WASD + Space + Escape for modals)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const engine = engineRef.current;
       if (!engine) return;
 
-      if (e.code === 'Escape' && helpOpenRef.current) {
+      if (e.code === 'Escape' && modalOpenRef.current) {
         e.preventDefault();
         setHelpOpen(false);
+        setLeaderboardOpen(false);
         return;
       }
 
-      if (helpOpenRef.current || v2LoadingRef.current) return;
+      if (modalOpenRef.current || v2LoadingRef.current) return;
 
       const phase = engine.getPhase();
       if (phase === 'gameover') {
@@ -300,7 +525,7 @@ export default function App() {
 
   // Unified mobile & desktop pointer swipe / tap handlers
   const handlePointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
-    if (helpOpenRef.current) return;
+    if (modalOpenRef.current) return;
     if ((e.target as HTMLElement).closest('button')) return;
     if (engineRef.current?.getPhase() !== 'playing') return;
 
@@ -314,7 +539,7 @@ export default function App() {
   }, []);
 
   const handlePointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
-    if (helpOpenRef.current) return;
+    if (modalOpenRef.current) return;
     const g = gestureRef.current;
     if (!g.active || g.swiped || g.pointerId !== e.pointerId) return;
     const engine = engineRef.current;
@@ -344,7 +569,7 @@ export default function App() {
     g.active = false;
     g.pointerId = -1;
 
-    if (helpOpenRef.current) return;
+    if (modalOpenRef.current) return;
 
     if (!wasSwiped && engineRef.current?.getPhase() === 'playing') {
       engineRef.current.tapOrSpaceAction();
@@ -564,49 +789,95 @@ export default function App() {
         </header>
       )}
 
-      {/* START SCREEN (with Life's custom illustration, title, audio controls & Help button) */}
+      {/* START SCREEN (with Life's custom illustration, account bar, Ranking & Help) */}
       {hud.phase === 'menu' && !v2Loading && (
         <section className="absolute inset-0 z-20 flex flex-col justify-between px-5 pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] pointer-events-none">
-          {/* Top Utility Bar (Help, Music, SFX) */}
-          <div className="flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={handleToggleMusic}
-              aria-label={musicEnabled ? 'Desligar música de fundo' : 'Ligar música de fundo'}
-              title={musicEnabled ? 'Música: ligada' : 'Música: desligada'}
-              className={`pointer-events-auto relative flex h-11 w-11 items-center justify-center rounded-xl bg-[#1b1816]/82 border border-white/12 transition-transform duration-150 hover:bg-[#2a2521] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400 ${
-                musicEnabled ? 'text-amber-300' : 'text-stone-400'
-              }`}
-            >
-              <Music className="w-5 h-5" />
-              {!musicEnabled && (
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute h-0.5 w-6 rotate-45 rounded-full bg-stone-400"
-                />
-              )}
-            </button>
+          {/* Top Utility Bar (Google Account on left; Music, SFX, Help on right) */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center">
+              {authReady &&
+                (user ? (
+                  <button
+                    type="button"
+                    onClick={handleOpenLeaderboard}
+                    aria-label="Abrir perfil e ranking global"
+                    className="pointer-events-auto flex h-11 max-w-[168px] items-center gap-2 rounded-xl bg-[#1b1816]/82 border border-white/12 pl-2 pr-3 text-xs font-semibold text-stone-100 transition-transform duration-150 hover:bg-[#2a2521] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400"
+                  >
+                    {user.photoURL && !avatarFailed ? (
+                      <img
+                        src={user.photoURL}
+                        alt={user.displayName || 'Jogador'}
+                        referrerPolicy="no-referrer"
+                        onError={() => setAvatarFailed(true)}
+                        className="h-7 w-7 shrink-0 rounded-full object-cover ring-1 ring-amber-400/50"
+                      />
+                    ) : (
+                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-amber-500/20 font-display text-xs font-bold text-amber-200">
+                        {(user.displayName?.trim()[0] || 'J').toUpperCase()}
+                      </span>
+                    )}
+                    <span className="truncate">
+                      {(user.displayName || 'Jogador').split(' ')[0]}
+                    </span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={authBusy}
+                    onClick={handleGoogleSignIn}
+                    aria-label="Entrar com Google"
+                    className="pointer-events-auto flex h-11 items-center gap-2 rounded-xl bg-[#1b1816]/82 border border-white/12 px-3.5 text-xs font-semibold text-stone-100 transition-transform duration-150 hover:bg-[#2a2521] active:scale-95 disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400 whitespace-nowrap"
+                  >
+                    {authBusy ? (
+                      <Loader2 className="h-4 w-4 animate-spin text-amber-300" aria-hidden="true" />
+                    ) : (
+                      <GoogleLogo className="h-4 w-4 shrink-0" />
+                    )}
+                    <span>Entrar</span>
+                  </button>
+                ))}
+            </div>
 
-            <button
-              type="button"
-              onClick={handleToggleSfx}
-              aria-label={sfxMuted ? 'Ativar efeitos sonoros' : 'Silenciar efeitos sonoros'}
-              title={sfxMuted ? 'Efeitos: desligados' : 'Efeitos: ligados'}
-              className="pointer-events-auto flex h-11 w-11 items-center justify-center rounded-xl bg-[#1b1816]/82 border border-white/12 text-stone-100 transition-transform duration-150 hover:bg-[#2a2521] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400"
-            >
-              {sfxMuted ? <VolumeX className="w-5 h-5 text-stone-400" /> : <Volume2 className="w-5 h-5" />}
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleToggleMusic}
+                aria-label={musicEnabled ? 'Desligar música de fundo' : 'Ligar música de fundo'}
+                title={musicEnabled ? 'Música: ligada' : 'Música: desligada'}
+                className={`pointer-events-auto relative flex h-11 w-11 items-center justify-center rounded-xl bg-[#1b1816]/82 border border-white/12 transition-transform duration-150 hover:bg-[#2a2521] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400 ${
+                  musicEnabled ? 'text-amber-300' : 'text-stone-400'
+                }`}
+              >
+                <Music className="w-5 h-5" />
+                {!musicEnabled && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute h-0.5 w-6 rotate-45 rounded-full bg-stone-400"
+                  />
+                )}
+              </button>
 
-            <button
-              type="button"
-              onClick={handleOpenHelp}
-              aria-label="Abrir ajuda de comandos"
-              title="Ajuda"
-              className="pointer-events-auto flex h-11 items-center gap-1.5 rounded-xl bg-[#1b1816]/82 border border-white/12 px-3.5 text-sm font-semibold text-stone-100 transition-transform duration-150 hover:bg-[#2a2521] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400 whitespace-nowrap"
-            >
-              <HelpCircle className="w-4 h-4 text-amber-300 shrink-0" />
-              <span>Ajuda</span>
-            </button>
+              <button
+                type="button"
+                onClick={handleToggleSfx}
+                aria-label={sfxMuted ? 'Ativar efeitos sonoros' : 'Silenciar efeitos sonoros'}
+                title={sfxMuted ? 'Efeitos: desligados' : 'Efeitos: ligados'}
+                className="pointer-events-auto flex h-11 w-11 items-center justify-center rounded-xl bg-[#1b1816]/82 border border-white/12 text-stone-100 transition-transform duration-150 hover:bg-[#2a2521] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400"
+              >
+                {sfxMuted ? <VolumeX className="w-5 h-5 text-stone-400" /> : <Volume2 className="w-5 h-5" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleOpenHelp}
+                aria-label="Abrir ajuda de comandos"
+                title="Ajuda"
+                className="pointer-events-auto flex h-11 items-center gap-1.5 rounded-xl bg-[#1b1816]/82 border border-white/12 px-3.5 text-sm font-semibold text-stone-100 transition-transform duration-150 hover:bg-[#2a2521] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400 whitespace-nowrap"
+              >
+                <HelpCircle className="w-4 h-4 text-amber-300 shrink-0" />
+                <span>Ajuda</span>
+              </button>
+            </div>
           </div>
 
           {/* Center Title + Illustrated Medallion of Life */}
@@ -655,10 +926,12 @@ export default function App() {
               <div className="flex items-center justify-between border-b border-white/10 pb-3.5 mb-4">
                 <div className="flex items-center gap-2 text-sm text-stone-300">
                   <Trophy className="w-4 h-4 text-amber-400 shrink-0" aria-hidden="true" />
-                  <span>Maior Pontuação</span>
+                  <span>
+                    {gameVersion === 'v1' ? 'Recorde (Original)' : 'Maior Pontuação'}
+                  </span>
                 </div>
                 <span className="font-display text-xl font-bold text-amber-300 tabular-nums">
-                  {hud.highScore.toLocaleString('pt-BR')}
+                  {Math.max(hud.highScore, activeCloudEntry?.bestScore ?? 0).toLocaleString('pt-BR')}
                 </span>
               </div>
 
@@ -672,19 +945,36 @@ export default function App() {
                   <span>Jogar</span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={handleToggleVersion}
-                  className={`flex w-full min-h-[46px] items-center justify-center gap-2 rounded-xl border px-5 py-2.5 font-display text-sm font-bold transition-all duration-150 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 whitespace-nowrap ${
-                    gameVersion === 'v1'
-                      ? 'bg-white/10 border-amber-300/45 text-amber-200 hover:bg-white/16'
-                      : 'bg-white/8 border-white/15 text-stone-200 hover:bg-white/14'
-                  }`}
-                >
-                  <Sparkles className="w-4 h-4 text-amber-300 shrink-0" aria-hidden="true" />
-                  <span>{gameVersion === 'v2' ? 'Versão Original' : 'Voltar para V2'}</span>
-                </button>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={handleOpenLeaderboard}
+                    className="flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl bg-white/8 border border-white/15 px-3 py-2.5 font-display text-xs sm:text-sm font-bold text-stone-100 transition-all duration-150 hover:bg-white/14 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 whitespace-nowrap"
+                  >
+                    <Trophy className="w-4 h-4 text-amber-300 shrink-0" aria-hidden="true" />
+                    <span>Ranking</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleToggleVersion}
+                    className={`flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 font-display text-xs sm:text-sm font-bold transition-all duration-150 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 whitespace-nowrap ${
+                      gameVersion === 'v1'
+                        ? 'bg-white/12 border-amber-300/45 text-amber-200 hover:bg-white/18'
+                        : 'bg-white/8 border-white/15 text-stone-200 hover:bg-white/14'
+                    }`}
+                  >
+                    <Sparkles className="w-4 h-4 text-amber-300 shrink-0" aria-hidden="true" />
+                    <span>{gameVersion === 'v2' ? 'Original' : 'Voltar V2'}</span>
+                  </button>
+                </div>
               </div>
+
+              {authError && !leaderboardOpen && (
+                <p className="mt-3 rounded-xl border border-rose-400/30 bg-rose-500/12 px-3 py-2 text-center text-xs text-rose-200">
+                  {authError}
+                </p>
+              )}
 
               <p className="mt-3 text-center text-xs leading-relaxed text-stone-300">
                 Deslize para mover, pular ou abaixar · Toque na tela para pular
@@ -699,7 +989,7 @@ export default function App() {
         <section className="absolute inset-0 z-20 flex items-center justify-center bg-black/45 px-5">
           <div className="animate-panel-enter w-full max-w-sm rounded-2xl bg-[#1b1816]/94 border border-white/14 p-6 shadow-2xl">
             <div className="text-center">
-              {hud.isNewRecord && (
+              {(hud.isNewRecord || cloudSaveStatus === 'saved_new') && (
                 <div className="mb-1.5 inline-flex items-center gap-1.5 font-display text-sm font-bold text-amber-300">
                   <Trophy className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span>Novo Recorde!</span>
@@ -709,13 +999,14 @@ export default function App() {
                 Fim de Corrida
               </h2>
               <p className="mt-1 text-xs font-medium text-stone-300">
+                {gameVersion === 'v1' ? 'Versão Original · ' : ''}
                 Bioma: {hud.biomeLabel} · {hud.veggiesCollected}{' '}
                 {hud.veggiesCollected === 1 ? 'verdura' : 'verduras'}
               </p>
             </div>
 
             {/* Clean two-column score readout separated by a hairline */}
-            <div className="my-5 grid grid-cols-2 divide-x divide-white/12 border-y border-white/12 py-4 text-center">
+            <div className="my-4 grid grid-cols-2 divide-x divide-white/12 border-y border-white/12 py-4 text-center">
               <div className="px-2">
                 <div className="text-xs font-medium text-stone-400">Pontuação</div>
                 <div className="mt-1 font-display text-3xl font-extrabold text-white tabular-nums">
@@ -723,12 +1014,91 @@ export default function App() {
                 </div>
               </div>
               <div className="px-2">
-                <div className="text-xs font-medium text-stone-400">Recorde</div>
+                <div className="text-xs font-medium text-stone-400">
+                  {gameVersion === 'v1' ? 'Recorde (Original)' : 'Recorde'}
+                </div>
                 <div className="mt-1 font-display text-3xl font-extrabold text-amber-300 tabular-nums">
-                  {hud.highScore.toLocaleString('pt-BR')}
+                  {Math.max(hud.highScore, activeCloudEntry?.bestScore ?? 0).toLocaleString('pt-BR')}
                 </div>
               </div>
             </div>
+
+            {/* Cloud Ranking Sync Status / Google Sign-In CTA */}
+            {authReady && (
+              <div className="mb-4">
+                {user ? (
+                  <div className="flex items-center justify-center gap-2 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs text-stone-200">
+                    {cloudSaveStatus === 'saving' && (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-300 shrink-0" />
+                        <span>Salvando pontuação no ranking...</span>
+                      </>
+                    )}
+                    {cloudSaveStatus === 'saved_new' && (
+                      <>
+                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                        <span className="font-semibold text-emerald-300">
+                          {gameVersion === 'v1'
+                            ? 'Novo recorde salvo no Ranking Original!'
+                            : 'Novo recorde salvo no Ranking Global!'}
+                        </span>
+                      </>
+                    )}
+                    {cloudSaveStatus === 'kept_higher' && (
+                      <>
+                        <Trophy className="h-3.5 w-3.5 text-amber-300 shrink-0" />
+                        <span>
+                          Seu melhor ({gameVersion === 'v1' ? 'Original' : 'V2'}):{' '}
+                          <strong className="text-amber-300 tabular-nums">
+                            {(activeCloudEntry?.bestScore ?? hud.highScore).toLocaleString('pt-BR')}{' '}
+                            pts
+                          </strong>
+                        </span>
+                      </>
+                    )}
+                    {cloudSaveStatus === 'error' && (
+                      <div className="flex items-center justify-between gap-2 w-full">
+                        <span className="text-rose-200">Falha ao salvar no ranking.</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const runKey = `${user.uid}:${gameVersion}:${runCounterRef.current}:${hud.score}`;
+                            void submitCurrentRunScore(user, gameVersion, hud, runKey);
+                          }}
+                          className="shrink-0 font-semibold text-amber-300 underline underline-offset-2"
+                        >
+                          Tentar de novo
+                        </button>
+                      </div>
+                    )}
+                    {cloudSaveStatus === 'idle' && (
+                      <span className="text-stone-300">
+                        Conectado como{' '}
+                        <strong className="text-white">
+                          {(user.displayName || 'Jogador').split(' ')[0]}
+                        </strong>
+                      </span>
+                    )}
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={authBusy}
+                    onClick={handleGoogleSignIn}
+                    className="flex w-full min-h-[42px] items-center justify-center gap-2 rounded-xl bg-white px-4 py-2 font-display text-xs font-bold text-stone-900 shadow transition-colors hover:bg-stone-100 active:scale-[0.98] disabled:opacity-60"
+                  >
+                    {authBusy ? (
+                      <Loader2 className="h-4 w-4 animate-spin text-stone-700" aria-hidden="true" />
+                    ) : (
+                      <GoogleLogo className="h-4 w-4 shrink-0" />
+                    )}
+                    <span>
+                      {authBusy ? 'Conectando...' : 'Entrar com Google para salvar no Ranking'}
+                    </span>
+                  </button>
+                )}
+              </div>
+            )}
 
             <div className="space-y-2.5">
               <button
@@ -740,14 +1110,25 @@ export default function App() {
                 <span>Jogar Novamente</span>
               </button>
 
-              <button
-                type="button"
-                onClick={handleReturnToMenu}
-                className="flex w-full min-h-[46px] items-center justify-center gap-2 rounded-xl bg-white/8 border border-white/12 px-5 py-2.5 font-display text-sm font-bold text-white transition-colors hover:bg-white/14 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 whitespace-nowrap"
-              >
-                <Home className="w-4 h-4 text-amber-300" aria-hidden="true" />
-                <span>Tela Inicial</span>
-              </button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={handleOpenLeaderboard}
+                  className="flex min-h-[46px] items-center justify-center gap-2 rounded-xl bg-white/8 border border-white/12 px-3 py-2.5 font-display text-sm font-bold text-white transition-colors hover:bg-white/14 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 whitespace-nowrap"
+                >
+                  <Trophy className="w-4 h-4 text-amber-300 shrink-0" aria-hidden="true" />
+                  <span>Ranking</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleReturnToMenu}
+                  className="flex min-h-[46px] items-center justify-center gap-2 rounded-xl bg-white/8 border border-white/12 px-3 py-2.5 font-display text-sm font-bold text-white transition-colors hover:bg-white/14 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 whitespace-nowrap"
+                >
+                  <Home className="w-4 h-4 text-amber-300 shrink-0" aria-hidden="true" />
+                  <span>Início</span>
+                </button>
+              </div>
 
               <div className="flex items-center justify-center gap-2 pt-1">
                 <button
@@ -869,6 +1250,28 @@ export default function App() {
           </div>
         </div>
       )}
+      {/* GLOBAL LEADERBOARD MODAL */}
+      <LeaderboardModal
+        open={leaderboardOpen}
+        onClose={handleCloseLeaderboard}
+        selectedVersion={rankingVersion}
+        activeGameVersion={gameVersion}
+        onSelectVersion={setRankingVersion}
+        user={user}
+        authReady={authReady}
+        authBusy={authBusy}
+        authError={authError}
+        onSignIn={handleGoogleSignIn}
+        onSignOut={signOutUser}
+        entries={leaderboardByVersion[rankingVersion]}
+        myEntry={myCloudByVersion[rankingVersion]}
+        localHighScore={hud.highScore}
+        loading={leaderboardLoading}
+        savingLocal={savingLocalScore}
+        loadError={leaderboardError}
+        onRefresh={() => void loadLeaderboardData(rankingVersion)}
+        onUploadLocalScore={() => void handleUploadLocalScore()}
+      />
     </main>
   );
 }
