@@ -57,6 +57,22 @@ export interface V2FoliageLibrary {
   pineBoughGeo: THREE.BufferGeometry;
   innerCrownGeo: THREE.BufferGeometry;
 
+  // Shared street-furniture geometries (zero per-spawn BufferGeometry allocations or leaks)
+  schoolPoleGeo: THREE.BufferGeometry;
+  schoolArmGeo: THREE.BufferGeometry;
+  schoolLampGeo: THREE.BufferGeometry;
+  benchSeatGeo: THREE.BufferGeometry;
+  benchBackGeo: THREE.BufferGeometry;
+  benchLegGeo: THREE.BufferGeometry;
+  planterBoxGeo: THREE.BufferGeometry;
+  homePoleGeo: THREE.BufferGeometry;
+  homeLanternGeo: THREE.BufferGeometry;
+  mailboxPostGeo: THREE.BufferGeometry;
+  mailboxBoxGeo: THREE.BufferGeometry;
+  backdropPoleGeo: THREE.BufferGeometry;
+  backdropBulbGeo: THREE.BufferGeometry;
+  parkPoleGeo: THREE.BufferGeometry;
+
   dispose: () => void;
 }
 
@@ -782,6 +798,22 @@ export function createV2FoliageLibrary(
     geometries.push(arch.woodGeo, arch.leafGeo);
   }
 
+  // Shared street-furniture geometries (pre-built with uv1 for AO, disposed on teardown)
+  const schoolPoleGeo = ensureAoUv(new THREE.CylinderGeometry(0.08, 0.12, 4.4, 10));
+  const schoolArmGeo = ensureAoUv(new THREE.BoxGeometry(1.15, 0.1, 0.1));
+  const schoolLampGeo = new THREE.SphereGeometry(0.24, 10, 8);
+  const benchSeatGeo = ensureAoUv(new THREE.BoxGeometry(0.55, 0.1, 1.85));
+  const benchBackGeo = ensureAoUv(new THREE.BoxGeometry(0.1, 0.42, 1.85));
+  const benchLegGeo = ensureAoUv(new THREE.BoxGeometry(0.45, 0.45, 0.1));
+  const planterBoxGeo = ensureAoUv(new THREE.BoxGeometry(1.5, 0.42, 1.5));
+  const homePoleGeo = ensureAoUv(new THREE.CylinderGeometry(0.07, 0.1, 3.6, 10));
+  const homeLanternGeo = new THREE.CylinderGeometry(0.22, 0.16, 0.42, 8);
+  const mailboxPostGeo = ensureAoUv(new THREE.CylinderGeometry(0.06, 0.06, 1.05, 6));
+  const mailboxBoxGeo = ensureAoUv(new THREE.BoxGeometry(0.36, 0.28, 0.48));
+  const backdropPoleGeo = ensureAoUv(new THREE.CylinderGeometry(0.08, 0.11, 4.2, 8));
+  const backdropBulbGeo = new THREE.SphereGeometry(0.25, 10, 8);
+  const parkPoleGeo = ensureAoUv(new THREE.CylinderGeometry(0.07, 0.1, 3.8, 8));
+
   geometries.push(
     flaredTrunkGeo,
     shrubWoodGeo,
@@ -795,6 +827,20 @@ export function createV2FoliageLibrary(
     innerCrownGeo,
     distantWoodGeo,
     distantCanopyGeo,
+    schoolPoleGeo,
+    schoolArmGeo,
+    schoolLampGeo,
+    benchSeatGeo,
+    benchBackGeo,
+    benchLegGeo,
+    planterBoxGeo,
+    homePoleGeo,
+    homeLanternGeo,
+    mailboxPostGeo,
+    mailboxBoxGeo,
+    backdropPoleGeo,
+    backdropBulbGeo,
+    parkPoleGeo,
   );
 
   return {
@@ -819,6 +865,20 @@ export function createV2FoliageLibrary(
     leafCardGeo,
     pineBoughGeo,
     innerCrownGeo,
+    schoolPoleGeo,
+    schoolArmGeo,
+    schoolLampGeo,
+    benchSeatGeo,
+    benchBackGeo,
+    benchLegGeo,
+    planterBoxGeo,
+    homePoleGeo,
+    homeLanternGeo,
+    mailboxPostGeo,
+    mailboxBoxGeo,
+    backdropPoleGeo,
+    backdropBulbGeo,
+    parkPoleGeo,
     dispose: () => {
       textures.forEach((t) => t.dispose());
       materials.forEach((m) => m.dispose());
@@ -951,36 +1011,36 @@ export function buildV2SceneryProp(
       );
       group.add(wall);
     } else if (r < 0.56) {
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.12, 4.4, 10), mats.darkMetal);
+      const pole = new THREE.Mesh(foliage.schoolPoleGeo, mats.darkMetal);
       pole.position.set(0, 2.2, 0);
       pole.castShadow = true;
       group.add(pole);
 
-      const arm = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.1, 0.1), mats.darkMetal);
+      const arm = new THREE.Mesh(foliage.schoolArmGeo, mats.darkMetal);
       arm.position.set(-side * 0.52, 4.35, 0);
       group.add(arm);
 
-      const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.24, 12, 10), mats.lampGlow);
+      const lamp = new THREE.Mesh(foliage.schoolLampGeo, mats.lampGlow);
       lamp.position.set(-side * 1.0, 4.18, 0);
       group.add(lamp);
 
-      const seat = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.1, 1.85), mats.woodFence);
+      const seat = new THREE.Mesh(foliage.benchSeatGeo, mats.woodFence);
       seat.position.set(side * 0.48, 0.48, 1.55);
       seat.castShadow = true;
       group.add(seat);
 
-      const backrest = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.42, 1.85), mats.woodFence);
+      const backrest = new THREE.Mesh(foliage.benchBackGeo, mats.woodFence);
       backrest.position.set(side * 0.72, 0.72, 1.55);
       group.add(backrest);
 
       [-0.72, 0.72].forEach((bz) => {
-        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.45, 0.1), mats.darkMetal);
+        const leg = new THREE.Mesh(foliage.benchLegGeo, mats.darkMetal);
         leg.position.set(side * 0.48, 0.225, 1.55 + bz);
         group.add(leg);
       });
     } else if (r < 0.84) {
       // Realistic botanical sidewalk planter tree + flowering shrub
-      const planter = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.42, 1.5), buildings.limestoneTrimMat);
+      const planter = new THREE.Mesh(foliage.planterBoxGeo, buildings.limestoneTrimMat);
       planter.position.y = 0.21;
       planter.receiveShadow = true;
       group.add(planter);
@@ -1095,20 +1155,20 @@ export function buildV2SceneryProp(
       hedge.position.set(side * 0.45, 0, -1.55);
       group.add(hedge);
     } else {
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.1, 3.6, 10), mats.darkMetal);
+      const pole = new THREE.Mesh(foliage.homePoleGeo, mats.darkMetal);
       pole.position.y = 1.8;
       pole.castShadow = true;
       group.add(pole);
 
-      const lantern = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.16, 0.42, 8), mats.lampGlow);
+      const lantern = new THREE.Mesh(foliage.homeLanternGeo, mats.lampGlow);
       lantern.position.y = 3.72;
       group.add(lantern);
 
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.05, 6), mats.woodFence);
+      const post = new THREE.Mesh(foliage.mailboxPostGeo, mats.woodFence);
       post.position.set(side * 0.35, 0.525, 1.2);
       group.add(post);
 
-      const box = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.28, 0.48), mats.brickWall);
+      const box = new THREE.Mesh(foliage.mailboxBoxGeo, mats.brickWall);
       box.position.set(side * 0.35, 1.12, 1.2);
       box.castShadow = true;
       group.add(box);
@@ -1170,11 +1230,11 @@ export function buildV2BackdropSceneryProp(
         group.add(tree);
       }
 
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 4.2, 8), mats.darkMetal);
+      const pole = new THREE.Mesh(foliage.backdropPoleGeo, mats.darkMetal);
       pole.position.set(-side * 1.4, 2.1, 0);
       group.add(pole);
 
-      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.25, 10, 8), mats.lampGlow);
+      const bulb = new THREE.Mesh(foliage.backdropBulbGeo, mats.lampGlow);
       bulb.position.set(-side * 1.4, 4.3, 0);
       group.add(bulb);
     } else {
@@ -1321,10 +1381,10 @@ export function buildV2BackdropSceneryProp(
       parkShrub.position.set(side * 0.4, 0.12, -0.2);
       group.add(parkShrub);
 
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.1, 3.8, 8), mats.darkMetal);
+      const pole = new THREE.Mesh(foliage.parkPoleGeo, mats.darkMetal);
       pole.position.set(-side * 1.6, 1.9, 0.2);
       group.add(pole);
-      const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.16, 0.42, 8), mats.lampGlow);
+      const lamp = new THREE.Mesh(foliage.homeLanternGeo, mats.lampGlow);
       lamp.position.set(-side * 1.6, 3.92, 0.2);
       group.add(lamp);
     } else {

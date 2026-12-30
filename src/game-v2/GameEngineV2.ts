@@ -81,7 +81,6 @@ import {
   type V2RoadSurfaceSystem,
 } from './v2RoadSurface';
 import {
-  AtmosphericMotesSystem,
   createVolumetricLampConeMaterial,
   enhanceV2Materials,
   prepareV2Group,
@@ -94,6 +93,7 @@ export interface V2LoadProgress {
 
 interface V2PrebuiltAssets {
   isSoftwareGl: boolean;
+  isCompactGpu: boolean;
   renderer: THREE.WebGLRenderer;
   envRenderTarget: THREE.WebGLRenderTarget;
   v2Textures: V2ProceduralTextureSet;
@@ -198,6 +198,10 @@ const _nightHemiSky = new THREE.Color('#354b80');
 const _nightHemiGround = new THREE.Color('#182034');
 const _stormSkyColor = new THREE.Color('#3b4a5c');
 const _stormFogColor = new THREE.Color('#4e5f73');
+const _nightStormSkyColor = new THREE.Color('#09101f');
+const _nightStormFogColor = new THREE.Color('#131e33');
+const _stormTargetSky = new THREE.Color();
+const _stormTargetFog = new THREE.Color();
 const _lightningFlashColor = new THREE.Color('#e2f0ff');
 
 function detectSoftwareWebGL(): boolean {
@@ -211,6 +215,16 @@ function detectSoftwareWebGL(): boolean {
     return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
   } catch {
     return true;
+  }
+}
+
+function detectCompactMobileGpu(): boolean {
+  try {
+    const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+    const uaMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+    return coarse || uaMobile;
+  } catch {
+    return false;
   }
 }
 
@@ -236,6 +250,7 @@ export class GameEngineV2 {
   private container: HTMLElement;
   private callbacks: GameCallbacks;
   private isSoftwareGl: boolean;
+  private isCompactGpu: boolean;
 
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
@@ -248,7 +263,6 @@ export class GameEngineV2 {
   private godRays: VolumetricLightShafts;
   private planarReflection: PlanarRoadReflection;
   private postProcessor: V2PostProcessor | null = null;
-  private atmosphericMotes: AtmosphericMotesSystem;
   private instanceScatter: V2InstanceScatterSystem;
   private lampConeMat: THREE.ShaderMaterial;
 
@@ -372,6 +386,15 @@ export class GameEngineV2 {
   private lastTimestamp = 0;
   private disposed = false;
   private lastHudPushTime = 0;
+  private lastPushedScore = -1;
+  private reflectionHideList: THREE.Object3D[] = [];
+
+  // Adaptive FPS guard (gracefully steps down optional effects only if sustained FPS drops on slower devices)
+  private perfTier: 0 | 1 | 2 = 0;
+  private perfSampleTime = 0;
+  private perfSampleFrames = 0;
+  private shadowFrameCounter = 0;
+  private shadowEveryOtherFrame = false;
 
   private boundResize: () => void;
   private boundContextLost: (e: Event) => void;
@@ -397,21 +420,21 @@ export class GameEngineV2 {
     if (isCancelled?.()) return null;
 
     const isSoftwareGl = detectSoftwareWebGL();
+    const isCompactGpu = detectCompactMobileGpu();
+    // Main V2 pipeline renders through EffectComposer offscreen target, so hardware canvas MSAA is unused
+    // and disabling it avoids allocating an expensive 4x MSAA tile buffer on mobile GPUs.
     const renderer = new THREE.WebGLRenderer({
-      antialias: !isSoftwareGl,
+      antialias: false,
       powerPreference: 'high-performance',
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.04;
-    const isDesktopViewport = window.innerWidth >= 1024;
     renderer.setPixelRatio(
-      isSoftwareGl
-        ? 1
-        : Math.min(window.devicePixelRatio, isDesktopViewport ? 1.25 : 1.5),
+      isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, isCompactGpu ? 1.15 : 1.25),
     );
     renderer.shadowMap.enabled = !isSoftwareGl;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = isCompactGpu ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
     renderer.localClippingEnabled = true;
     renderer.domElement.style.display = 'block';
     renderer.domElement.style.width = '100%';
@@ -426,7 +449,8 @@ export class GameEngineV2 {
     const envRenderTarget = createProceduralHdriEnvironment(renderer);
 
     // Build all procedural noise, normal, bump, roughness & AO textures incrementally
-    const maxAniso = renderer.capabilities.getMaxAnisotropy();
+    const rawMaxAniso = renderer.capabilities.getMaxAnisotropy();
+    const maxAniso = isCompactGpu ? Math.min(4, rawMaxAniso) : rawMaxAniso;
     const v2Textures = await createV2ProceduralTexturesAsync(
       maxAniso,
       (frac, detailLabel) => {
@@ -559,7 +583,7 @@ export class GameEngineV2 {
       renderer.dispose();
       return null;
     }
-    const instanceScatter = new V2InstanceScatterSystem(v2Textures, foliageLib);
+    const instanceScatter = new V2InstanceScatterSystem(v2Textures, foliageLib, isCompactGpu);
 
     report(93, 'Montando cena, reflexo planar e pós-processamento...');
     await yieldFrame();
@@ -582,6 +606,7 @@ export class GameEngineV2 {
 
     const engine = new GameEngineV2(container, callbacks, {
       isSoftwareGl,
+      isCompactGpu,
       renderer,
       envRenderTarget,
       v2Textures,
@@ -617,6 +642,7 @@ export class GameEngineV2 {
     this.container = container;
     this.callbacks = callbacks;
     this.isSoftwareGl = prebuilt.isSoftwareGl;
+    this.isCompactGpu = prebuilt.isCompactGpu;
     this.sound = new SoundEffects();
 
     // 1. Attach pre-configured Renderer
@@ -642,7 +668,7 @@ export class GameEngineV2 {
     this.scene.add(this.godRays.group);
 
     // 4. Camera
-    this.camera = new THREE.PerspectiveCamera(58, 1, 0.1, 180);
+    this.camera = new THREE.PerspectiveCamera(58, 1, 0.1, 240);
     this.camera.position.set(0, 4.15, 7.2);
     this.camera.lookAt(0, 1.15, -6);
 
@@ -658,18 +684,19 @@ export class GameEngineV2 {
     this.sunLight = new THREE.DirectionalLight(schoolPalette.sunColor.getHex(), 1.85);
     this.sunLight.position.set(-14, 24, 14);
     this.sunLight.castShadow = !this.isSoftwareGl;
-    this.sunLight.shadow.mapSize.width = 1024;
-    this.sunLight.shadow.mapSize.height = 1024;
+    const shadowMapSize = this.isCompactGpu ? 512 : 1024;
+    this.sunLight.shadow.mapSize.width = shadowMapSize;
+    this.sunLight.shadow.mapSize.height = shadowMapSize;
     this.sunLight.shadow.camera.near = 2;
-    this.sunLight.shadow.camera.far = 56;
-    const d = 15;
+    this.sunLight.shadow.camera.far = this.isCompactGpu ? 44 : 56;
+    const d = this.isCompactGpu ? 12 : 15;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
     this.sunLight.shadow.bias = -0.0005;
     this.sunLight.shadow.normalBias = 0.03;
-    this.sunLight.shadow.radius = 3.2;
+    this.sunLight.shadow.radius = this.isCompactGpu ? 2 : 3.2;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
@@ -703,7 +730,7 @@ export class GameEngineV2 {
       metalness: 0.0,
     });
     const sideGround = new THREE.Mesh(
-      ensureAoUv(new THREE.PlaneGeometry(180, 175, 6, 48)),
+      ensureAoUv(new THREE.PlaneGeometry(180, 175, 6, 32)),
       this.sideGroundMaterial,
     );
     sideGround.rotation.x = -Math.PI / 2;
@@ -714,7 +741,7 @@ export class GameEngineV2 {
 
     this.roadMaterial = this.roadSurface.material;
     this.roadMesh = new THREE.Mesh(
-      ensureAoUv(new THREE.PlaneGeometry(7.6, 175, 4, 48)),
+      ensureAoUv(new THREE.PlaneGeometry(7.6, 175, 4, 32)),
       this.roadMaterial,
     );
     this.roadMesh.rotation.x = -Math.PI / 2;
@@ -728,6 +755,7 @@ export class GameEngineV2 {
       this.roadSurface.asphaltDataTex,
       this.roadSurface.dirtDataTex,
       !this.isSoftwareGl,
+      this.isCompactGpu,
     );
     this.scene.add(this.planarReflection.overlayMesh);
     this.bendableTrackMeshes.push({
@@ -748,12 +776,12 @@ export class GameEngineV2 {
     });
     [-4.12, 4.12].forEach((cx) => {
       const curb = new THREE.Mesh(
-        ensureAoUv(new THREE.BoxGeometry(0.65, 0.16, 175, 1, 1, 48)),
+        ensureAoUv(new THREE.BoxGeometry(0.65, 0.16, 175, 1, 1, 32)),
         this.curbMaterial,
       );
       curb.position.set(cx, 0.06, -65);
       curb.receiveShadow = true;
-      curb.castShadow = true;
+      curb.castShadow = false;
       this.scene.add(curb);
       this.registerBendableTrackMesh(curb);
     });
@@ -768,12 +796,10 @@ export class GameEngineV2 {
     this.instanceScatter = prebuilt.instanceScatter;
     this.scene.add(this.instanceScatter.group);
 
-    // 10. Enhanced Particle Systems (Dust/Sparks, Atmospheric Motes/Fireflies, Rain Splashes, Pellets, Rain & Lightning)
+    // 10. Enhanced Particle Systems (Dust/Sparks, Rain Splashes, Pellets, Rain & Lightning)
     this.initParticlePool();
     this.initPelletPool();
     this.initRainSplashPool();
-    this.atmosphericMotes = new AtmosphericMotesSystem(this.v2Textures.particleGlowTexture);
-    this.scene.add(this.atmosphericMotes.points);
     this.initRainSystem();
     this.initLightningSystem();
 
@@ -781,12 +807,26 @@ export class GameEngineV2 {
     const initW = Math.max(1, this.container.clientWidth);
     const initH = Math.max(1, this.container.clientHeight);
     if (!this.isSoftwareGl) {
-      this.postProcessor = new V2PostProcessor(this.renderer, this.scene, this.camera, initW, initH);
+      this.postProcessor = new V2PostProcessor(
+        this.renderer,
+        this.scene,
+        this.camera,
+        initW,
+        initH,
+        this.isCompactGpu,
+      );
     }
 
     // 12. Populate initial scenic corridor + wide backdrop (grouped so planar reflection skips off-road backdrop!)
     this.backdropGroup = new THREE.Group();
     this.scene.add(this.backdropGroup);
+    this.reflectionHideList = [
+      this.roadMesh,
+      this.player.contactShadow,
+      this.instanceScatter.group,
+      this.backdropGroup,
+      this.godRays.group,
+    ];
     this.populateInitialScenery();
 
     // 13. Resize & WebGL context lifecycle
@@ -958,7 +998,6 @@ export class GameEngineV2 {
     this.godRays.dispose();
     this.planarReflection.dispose();
     this.postProcessor?.dispose();
-    this.atmosphericMotes.dispose();
     this.instanceScatter.dispose();
     this.lampConeMat.dispose();
 
@@ -1187,13 +1226,15 @@ export class GameEngineV2 {
       return;
     }
     this.lastAppliedCurve = this.curveAmount;
+    const c = this.curveAmount;
 
     for (const item of this.bendableTrackMeshes) {
       const posAttr = item.mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+      const arr = posAttr.array as Float32Array;
       const { baseX, worldZ } = item;
       for (let i = 0; i < baseX.length; i++) {
         const d = worldZ[i] < 0 ? -worldZ[i] : 0;
-        posAttr.setX(i, baseX[i] + this.curveAmount * d * d);
+        arr[i * 3] = baseX[i] + c * d * d;
       }
       posAttr.needsUpdate = true;
     }
@@ -1588,13 +1629,15 @@ export class GameEngineV2 {
       _horizonColor.lerp(_nightHorizon, nw * 0.92);
     }
     if (this.rainIntensity > 0.005) {
-      const overcast = this.rainIntensity * (0.38 + this.stormIntensity * 0.34) * (1 - nw * 0.45);
-      _zenithColor.lerp(_stormSkyColor, overcast);
-      _horizonColor.lerp(_stormFogColor, overcast);
+      const overcast = this.rainIntensity * (0.38 + this.stormIntensity * 0.34);
+      _stormTargetSky.copy(_stormSkyColor).lerp(_nightStormSkyColor, nw);
+      _stormTargetFog.copy(_stormFogColor).lerp(_nightStormFogColor, nw);
+      _zenithColor.lerp(_stormTargetSky, overcast);
+      _horizonColor.lerp(_stormTargetFog, overcast);
     }
     if (flash > 0.01) {
-      _zenithColor.lerp(_lightningFlashColor, flash * 0.55);
-      _horizonColor.lerp(_lightningFlashColor, flash * 0.48);
+      _zenithColor.lerp(_lightningFlashColor, flash * 0.42);
+      _horizonColor.lerp(_lightningFlashColor, flash * 0.36);
     }
 
     (this.scene.background as THREE.Color).copy(_horizonColor);
@@ -1626,10 +1669,11 @@ export class GameEngineV2 {
     this.roadSurface.uniforms.uRainIntensity.value = this.rainIntensity;
     this.roadSurface.uniforms.uTime.value = this.idleTime;
 
-    // Keep dry asphalt & dry dirt strictly matte (low HDRI specular glare); boost reflections ONLY when wet!
+    // Keep dry asphalt & dry dirt strictly matte; keep wet reflections understated without glare
+    const wetRoadEnv = (0.40 - fw * 0.12) * (1 - nw * 0.25);
     this.roadMaterial.envMapIntensity = THREE.MathUtils.lerp(
-      0.26,
-      1.12 - fw * 0.28,
+      0.20,
+      wetRoadEnv,
       this.roadWetness,
     );
 
@@ -2182,7 +2226,6 @@ export class GameEngineV2 {
 
     if (this.phase === 'menu') {
       this.applyBiomeVisuals(0, dt);
-      this.atmosphericMotes.update(dt, this.idleTime, 2.0, 0, 'school', 0, 0, 0);
       this.instanceScatter.update(dt, this.idleTime, 0, 0, 'school');
       animatePlayer(this.player, {
         isPlaying: false,
@@ -2275,21 +2318,10 @@ export class GameEngineV2 {
     this.v2Textures.sideGround.roughnessMap.offset.y += groundDeltaUv;
     this.v2Textures.sideGround.aoMap.offset.y += groundDeltaUv;
 
-    const tod = evaluateTimeOfDay(this.distance);
     this.updateLightning(dt);
     this.applyBiomeVisuals(this.distance, dt);
     this.updateRain(dt, effectiveSpeed);
     this.updateRainSplashes(dt, effectiveSpeed);
-    this.atmosphericMotes.update(
-      dt,
-      this.idleTime,
-      effectiveSpeed,
-      this.playerX,
-      this.currentBiome,
-      tod.sunsetWeight,
-      tod.nightWeight,
-      this.rainIntensity,
-    );
     this.instanceScatter.update(
       dt,
       this.idleTime,
@@ -2638,7 +2670,7 @@ export class GameEngineV2 {
     this.updateCamera(dt);
 
     const now = performance.now();
-    if (now - this.lastHudPushTime > 85) {
+    if (now - this.lastHudPushTime > 120) {
       this.pushHud(false);
     }
   }
@@ -2699,10 +2731,12 @@ export class GameEngineV2 {
 
   private pushHud(force: boolean): void {
     const now = performance.now();
-    if (!force && now - this.lastHudPushTime < 80) return;
-    this.lastHudPushTime = now;
-
+    if (!force && now - this.lastHudPushTime < 120) return;
     const intScore = Math.floor(this.score);
+    if (!force && intScore === this.lastPushedScore) return;
+    this.lastHudPushTime = now;
+    this.lastPushedScore = intScore;
+
     const snapshot: HudSnapshot = {
       phase: this.phase,
       score: intScore,
@@ -2719,15 +2753,51 @@ export class GameEngineV2 {
     this.callbacks.onHudUpdate(snapshot);
   }
 
+  private applyAdaptivePixelRatio(): void {
+    if (this.isSoftwareGl) {
+      this.renderer.setPixelRatio(1);
+      return;
+    }
+    let cap = this.isCompactGpu ? 1.15 : 1.25;
+    if (this.perfTier === 1) {
+      cap = this.isCompactGpu ? 0.95 : 1.0;
+    } else if (this.perfTier === 2) {
+      cap = 0.8;
+    }
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, cap));
+  }
+
+  private updateAdaptivePerfGuard(rawDt: number): void {
+    if (this.isSoftwareGl || this.phase !== 'playing' || this.paused || this.perfTier >= 2) {
+      return;
+    }
+    if (rawDt <= 0 || rawDt >= 0.25) return;
+    this.perfSampleTime += rawDt;
+    this.perfSampleFrames += 1;
+    if (this.perfSampleTime < 1.6) return;
+
+    const avgFps = this.perfSampleFrames / this.perfSampleTime;
+    this.perfSampleTime = 0;
+    this.perfSampleFrames = 0;
+
+    if (this.perfTier === 0 && avgFps < 40) {
+      this.perfTier = 1;
+      this.postProcessor?.setBloomEnabled(false);
+      this.shadowEveryOtherFrame = true;
+      this.renderer.shadowMap.autoUpdate = false;
+      this.renderer.shadowMap.needsUpdate = true;
+      this.handleResize();
+    } else if (this.perfTier === 1 && avgFps < 36) {
+      this.perfTier = 2;
+      this.planarReflection.setEnabled(false);
+      this.handleResize();
+    }
+  }
+
   private handleResize(): void {
     const width = Math.max(1, this.container.clientWidth);
     const height = Math.max(1, this.container.clientHeight);
-    const isDesktopViewport = width >= 1024;
-    this.renderer.setPixelRatio(
-      this.isSoftwareGl
-        ? 1
-        : Math.min(window.devicePixelRatio, isDesktopViewport ? 1.25 : 1.5),
-    );
+    this.applyAdaptivePixelRatio();
     this.camera.aspect = width / height;
     const baseFov = this.camera.aspect < 0.7 ? 66 : this.camera.aspect < 1.0 ? 60 : 54;
     this.camera.fov = baseFov;
@@ -2778,6 +2848,7 @@ export class GameEngineV2 {
     this.lastTimestamp = timestamp;
     const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
 
+    this.updateAdaptivePerfGuard(rawDt);
     this.updateSimulation(dt);
 
     // Keep sky dome centered around camera so horizon never shifts away
@@ -2787,15 +2858,18 @@ export class GameEngineV2 {
       this.renderer.render(this.scene, this.camera);
     } else {
       // 1. Planar Road Reflection Pass (mirrors corridor, cars, player & sky across y = 0;
-      //    hides off-road grass/backdrop/motes/shafts that never appear in the narrow road reflection!)
-      this.planarReflection.renderReflection(this.renderer, this.scene, this.camera, [
-        this.roadMesh,
-        this.player.contactShadow,
-        this.instanceScatter.group,
-        this.backdropGroup,
-        this.atmosphericMotes.points,
-        this.godRays.group,
-      ]);
+      //    hides off-road grass/backdrop/shafts using pre-allocated hide list!)
+      this.planarReflection.renderReflection(
+        this.renderer,
+        this.scene,
+        this.camera,
+        this.reflectionHideList,
+      );
+
+      if (this.shadowEveryOtherFrame) {
+        this.renderer.shadowMap.needsUpdate = this.shadowFrameCounter % 2 === 0;
+        this.shadowFrameCounter += 1;
+      }
 
       // 2. Main Scene + Bloom Light Scattering + Velocity Motion Blur + Filmic Color Correction
       if (this.postProcessor) {

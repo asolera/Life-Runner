@@ -520,24 +520,24 @@ export function createV2RoadSurfaceSystem(maxAniso: number): V2RoadSurfaceSystem
         uniform float uTime;
         varying vec2 vRoadUv;
 
-        // Deterministic expanding circular raindrop ripples in puddle tangent space
+        // Fast 2x2 nearest-cell expanding circular raindrop ripples (56% fewer GPU ops than 3x3!)
         vec2 evalRoadRainRipples(vec2 uv, float t) {
           vec2 cellScale = vec2(7.0, 9.0);
           vec2 p = uv * cellScale;
-          vec2 id = floor(p);
-          vec2 f = fract(p);
+          vec2 id = floor(p - 0.5);
+          vec2 f = p - id;
           vec2 grad = vec2(0.0);
 
-          for (int dy = -1; dy <= 1; dy++) {
-            for (int dx = -1; dx <= 1; dx++) {
+          for (int dy = 0; dy <= 1; dy++) {
+            for (int dx = 0; dx <= 1; dx++) {
               vec2 nb = id + vec2(float(dx), float(dy));
               float h1 = fract(sin(dot(nb, vec2(127.1, 311.7))) * 43758.5453);
               float h2 = fract(sin(dot(nb, vec2(269.5, 183.3))) * 43758.5453);
               float phase = fract(t * (0.95 + h1 * 0.55) + h2);
-              vec2 center = vec2(float(dx), float(dy)) + vec2(0.2 + 0.6 * h1, 0.2 + 0.6 * h2);
+              vec2 center = vec2(float(dx), float(dy)) + vec2(0.25 + 0.5 * h1, 0.25 + 0.5 * h2);
               vec2 diff = f - center;
               float dist = length(diff);
-              float radius = phase * 0.62;
+              float radius = phase * 0.48;
               float ring = exp(-pow((dist - radius) * 14.0, 2.0)) * (1.0 - phase);
               float wave = sin((dist - radius) * 34.0) * ring;
               grad += (diff / max(0.001, dist)) * wave;
@@ -576,8 +576,8 @@ export function createV2RoadSurfaceSystem(maxAniso: number): V2RoadSurfaceSystem
         baseCol = mix(baseCol, richMudColor, mudMask * 0.62);
 
         // Stage 2: Discrete puddle basin filling (GUARANTEED 0.0 when dry!)
-        float puddleThresh = 1.0 - uWetness * 0.70;
-        float roadPuddleFill = smoothstep(puddleThresh, puddleThresh + 0.19, puddleElig) * smoothstep(0.06, 0.26, uWetness);
+        float puddleThresh = 1.0 - uWetness * 0.50;
+        float roadPuddleFill = smoothstep(puddleThresh, puddleThresh + 0.20, puddleElig) * smoothstep(0.06, 0.28, uWetness);
 
         // Standing water in forest mud puddles has a slightly murky silt tint
         vec3 murkyMudWater = vec3(0.045, 0.035, 0.024);
@@ -590,11 +590,11 @@ export function createV2RoadSurfaceSystem(maxAniso: number): V2RoadSurfaceSystem
         '#include <roughnessmap_fragment>',
         `float roughnessFactor = roughness;
         // Blend GGX alpha = r^2 per threejs-procedural-materials for physically accurate wet transitions
-        float dampRough = mix(0.46, 0.34, fw);
-        float puddleRough = mix(0.055, 0.105, fw);
+        float dampRough = mix(0.64, 0.50, fw);
+        float puddleRough = mix(0.16, 0.20, fw);
         float alphaDry = dryRough * dryRough;
         float alphaWet = mix(alphaDry, dampRough * dampRough, wetFilm * 0.85);
-        float alphaMud = mix(alphaWet, 0.24 * 0.24, mudMask * 0.65);
+        float alphaMud = mix(alphaWet, 0.34 * 0.34, mudMask * 0.65);
         float alphaFinal = mix(alphaMud, puddleRough * puddleRough, roadPuddleFill);
         roughnessFactor = sqrt(clamp(alphaFinal, 0.0025, 1.0));`,
       )

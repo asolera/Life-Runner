@@ -919,6 +919,10 @@ export function buildCollectible(
 // SPEED BOOST PAD BUILDER (Glowing lane strip with animated >>> chevrons)
 // ============================================================================
 
+const _boostPadGeo = new THREE.BoxGeometry(1.86, 0.06, 3.85);
+const _boostRailGeo = new THREE.BoxGeometry(0.11, 0.09, 3.9);
+const _boostArmGeo = new THREE.BoxGeometry(0.68, 0.03, 0.22);
+
 export function buildBoostPad(
   lane: number,
   laneWidth: number,
@@ -927,30 +931,29 @@ export function buildBoostPad(
   const group = new THREE.Group();
 
   // Flush track base strip
-  const pad = new THREE.Mesh(new THREE.BoxGeometry(1.86, 0.06, 3.85), mats.boostPadBase);
+  const pad = new THREE.Mesh(_boostPadGeo, mats.boostPadBase);
   pad.position.y = 0.032;
   pad.receiveShadow = true;
   group.add(pad);
 
   // Glowing side rails framing the boost strip
   [-0.92, 0.92].forEach((rx) => {
-    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.09, 3.9), mats.boostBorder);
+    const rail = new THREE.Mesh(_boostRailGeo, mats.boostBorder);
     rail.position.set(rx, 0.048, 0);
     group.add(rail);
   });
 
   // 3 forward-pointing chevrons (>>> pointing toward -Z) that pulse in sequence!
   const chevrons: THREE.Group[] = [];
-  const armGeo = new THREE.BoxGeometry(0.68, 0.03, 0.22);
 
   for (let i = 0; i < 3; i++) {
     const chev = new THREE.Group();
-    const leftArm = new THREE.Mesh(armGeo, mats.boostChevron);
+    const leftArm = new THREE.Mesh(_boostArmGeo, mats.boostChevron);
     leftArm.position.set(-0.26, 0, 0.16);
     leftArm.rotation.y = 0.62;
     chev.add(leftArm);
 
-    const rightArm = new THREE.Mesh(armGeo, mats.boostChevron);
+    const rightArm = new THREE.Mesh(_boostArmGeo, mats.boostChevron);
     rightArm.position.set(0.26, 0, 0.16);
     rightArm.rotation.y = -0.62;
     chev.add(rightArm);

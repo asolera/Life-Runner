@@ -29,24 +29,29 @@ export class PlanarRoadReflection {
   private textureMatrix = new THREE.Matrix4();
   private material: THREE.ShaderMaterial;
   private enabled: boolean;
+  private readonly compactGpu: boolean;
   private activeWetness = 0;
   private frameCounter = 0;
+  private prevVis: boolean[] = [];
 
   constructor(
     asphaltDataTex: THREE.DataTexture,
     dirtDataTex: THREE.DataTexture,
     enabled: boolean,
+    compactGpu = false,
   ) {
     this.enabled = enabled;
+    this.compactGpu = compactGpu;
 
-    this.renderTarget = new THREE.WebGLRenderTarget(384, 384, {
+    const initSize = compactGpu ? 256 : 384;
+    this.renderTarget = new THREE.WebGLRenderTarget(initSize, initSize, {
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
       format: THREE.RGBAFormat,
       depthBuffer: true,
     });
 
-    this.reflectCamera = new THREE.PerspectiveCamera(58, 1, 0.1, 160);
+    this.reflectCamera = new THREE.PerspectiveCamera(58, 1, 0.1, 240);
     this.clipPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0.01);
 
     this.material = new THREE.ShaderMaterial({
@@ -104,20 +109,20 @@ export class PlanarRoadReflection {
         vec2 evalRippleDistort(vec2 uv, float t) {
           vec2 cellScale = vec2(7.0, 9.0);
           vec2 p = uv * cellScale;
-          vec2 id = floor(p);
-          vec2 f = fract(p);
+          vec2 id = floor(p - 0.5);
+          vec2 f = p - id;
           vec2 offset = vec2(0.0);
 
-          for (int dy = -1; dy <= 1; dy++) {
-            for (int dx = -1; dx <= 1; dx++) {
+          for (int dy = 0; dy <= 1; dy++) {
+            for (int dx = 0; dx <= 1; dx++) {
               vec2 nb = id + vec2(float(dx), float(dy));
               float h1 = fract(sin(dot(nb, vec2(127.1, 311.7))) * 43758.5453);
               float h2 = fract(sin(dot(nb, vec2(269.5, 183.3))) * 43758.5453);
               float phase = fract(t * (0.95 + h1 * 0.55) + h2);
-              vec2 center = vec2(float(dx), float(dy)) + vec2(0.2 + 0.6 * h1, 0.2 + 0.6 * h2);
+              vec2 center = vec2(float(dx), float(dy)) + vec2(0.25 + 0.5 * h1, 0.25 + 0.5 * h2);
               vec2 diff = f - center;
               float dist = length(diff);
-              float radius = phase * 0.62;
+              float radius = phase * 0.48;
               float ring = exp(-pow((dist - radius) * 14.0, 2.0)) * (1.0 - phase);
               float wave = sin((dist - radius) * 34.0) * ring;
               offset += (diff / max(0.001, dist)) * wave;
@@ -143,17 +148,17 @@ export class PlanarRoadReflection {
           float puddleElig = mix(asphPuddle, dirtDat.b, fw);
 
           // Exact synchronized puddle basin fill (strictly 0 when dry)
-          float puddleThresh = 1.0 - uWetness * 0.70;
-          float puddleFill = smoothstep(puddleThresh, puddleThresh + 0.19, puddleElig) * smoothstep(0.06, 0.26, uWetness);
+          float puddleThresh = 1.0 - uWetness * 0.50;
+          float puddleFill = smoothstep(puddleThresh, puddleThresh + 0.20, puddleElig) * smoothstep(0.06, 0.28, uWetness);
 
           // Subtle wet-film grazing sheen only on wet urban asphalt (forest mud outside puddles stays diffused)
           vec3 viewDir = normalize(cameraPosition - vWorldPos);
           float ndotv = clamp(viewDir.y, 0.0, 1.0);
           float fresnel = 0.04 + 0.96 * pow(1.0 - ndotv, 3.2);
 
-          float wetFilmSheen = (1.0 - fw) * smoothstep(0.22, 0.9, uWetness) * 0.11 * fresnel;
-          float puddleStrength = puddleFill * mix(0.68, 0.52, fw) * (0.28 + fresnel * 0.85);
-          float alpha = clamp(wetFilmSheen + puddleStrength, 0.0, 0.64);
+          float wetFilmSheen = (1.0 - fw) * smoothstep(0.30, 0.95, uWetness) * 0.025 * fresnel;
+          float puddleStrength = puddleFill * mix(0.22, 0.18, fw) * (0.18 + fresnel * 0.55);
+          float alpha = clamp(wetFilmSheen + puddleStrength, 0.0, 0.22);
           if (alpha < 0.008) discard;
 
           // Circular raindrop impact ripple distortion strictly inside active rainwater puddles
@@ -162,7 +167,7 @@ export class PlanarRoadReflection {
             ? evalRippleDistort(roadUv, uTime) * (0.0075 * rippleGate)
             : vec2(0.0);
 
-          vec3 reflColor = texture2D(tReflection, clamp(projUv + rippleUv, 0.002, 0.998)).rgb;
+          vec3 reflColor = texture2D(tReflection, clamp(projUv + rippleUv, 0.002, 0.998)).rgb * 0.72;
 
           // Murky warm earth-water tint on forest mud puddles vs clean cool-neutral water on city asphalt
           reflColor = mix(reflColor, reflColor * vec3(0.76, 0.67, 0.54), fw * 0.52);
@@ -181,7 +186,7 @@ export class PlanarRoadReflection {
       `,
     });
 
-    const geo = new THREE.PlaneGeometry(7.52, 175, 4, 48);
+    const geo = new THREE.PlaneGeometry(7.52, 175, 4, 32);
     this.overlayMesh = new THREE.Mesh(geo, this.material);
     this.overlayMesh.rotation.x = -Math.PI / 2;
     this.overlayMesh.position.set(0, 0.011, -65);
@@ -203,11 +208,19 @@ export class PlanarRoadReflection {
   }
 
   public setSize(width: number, height: number): void {
-    const scale = 0.34;
-    const rw = Math.max(128, Math.min(384, Math.floor(width * scale)));
-    const rh = Math.max(128, Math.min(384, Math.floor(height * scale)));
+    const scale = this.compactGpu ? 0.25 : 0.34;
+    const maxDim = this.compactGpu ? 256 : 384;
+    const rw = Math.max(128, Math.min(maxDim, Math.floor(width * scale)));
+    const rh = Math.max(128, Math.min(maxDim, Math.floor(height * scale)));
     this.renderTarget.setSize(rw, rh);
     this.frameCounter = 0;
+  }
+
+  public setEnabled(enabled: boolean): void {
+    this.enabled = enabled;
+    if (!enabled) {
+      this.overlayMesh.visible = false;
+    }
   }
 
   public updateUniforms(
@@ -247,8 +260,9 @@ export class PlanarRoadReflection {
   ): void {
     if (!this.enabled || this.activeWetness < 0.015) return;
 
-    // Refresh mirrored reflection every 2nd frame while wet
-    const shouldRender = this.frameCounter % 2 === 0;
+    // Refresh mirrored reflection every 2nd frame on desktop, every 3rd frame on mobile while wet
+    const stride = this.compactGpu ? 3 : 2;
+    const shouldRender = this.frameCounter % stride === 0;
     this.frameCounter++;
     if (!shouldRender) return;
 
@@ -274,8 +288,11 @@ export class PlanarRoadReflection {
     this.textureMatrix.multiply(this.reflectCamera.projectionMatrix);
     this.textureMatrix.multiply(this.reflectCamera.matrixWorldInverse);
 
-    const prevVis = objectsToHide.map((o) => o.visible);
-    for (const o of objectsToHide) o.visible = false;
+    this.prevVis.length = objectsToHide.length;
+    for (let i = 0; i < objectsToHide.length; i++) {
+      this.prevVis[i] = objectsToHide[i].visible;
+      objectsToHide[i].visible = false;
+    }
     this.overlayMesh.visible = false;
 
     const prevTarget = renderer.getRenderTarget();
@@ -294,7 +311,7 @@ export class PlanarRoadReflection {
 
     this.overlayMesh.visible = true;
     for (let i = 0; i < objectsToHide.length; i++) {
-      objectsToHide[i].visible = prevVis[i];
+      objectsToHide[i].visible = this.prevVis[i];
     }
   }
 

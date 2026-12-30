@@ -110,6 +110,29 @@ function detectSoftwareWebGL(): boolean {
   }
 }
 
+function detectCompactMobileGpu(): boolean {
+  try {
+    const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+    const uaMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+    return coarse || uaMobile;
+  } catch {
+    return false;
+  }
+}
+
+function disposeGroupGeometries(group: THREE.Object3D): void {
+  const seen = new Set<THREE.BufferGeometry>();
+  group.traverse((obj) => {
+    if ((obj as THREE.Mesh).isMesh) {
+      const geo = (obj as THREE.Mesh).geometry;
+      if (geo && !seen.has(geo)) {
+        seen.add(geo);
+        geo.dispose();
+      }
+    }
+  });
+}
+
 function loadSavedHighScore(): number {
   try {
     const raw = window.localStorage.getItem(HIGH_SCORE_STORAGE_KEY);
@@ -132,6 +155,7 @@ export class GameEngine {
   private container: HTMLElement;
   private callbacks: GameCallbacks;
   private isSoftwareGl: boolean;
+  private isCompactGpu: boolean;
 
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
@@ -246,6 +270,7 @@ export class GameEngine {
   private lastTimestamp = 0;
   private disposed = false;
   private lastHudPushTime = 0;
+  private lastPushedScore = -1;
 
   private boundResize: () => void;
   private boundContextLost: (e: Event) => void;
@@ -255,6 +280,7 @@ export class GameEngine {
     this.container = container;
     this.callbacks = callbacks;
     this.isSoftwareGl = detectSoftwareWebGL();
+    this.isCompactGpu = detectCompactMobileGpu();
     this.sound = new SoundEffects();
 
     // 1. Renderer setup with modern color pipeline & software-WebGL guard
@@ -265,9 +291,11 @@ export class GameEngine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(
+      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, this.isCompactGpu ? 1.5 : 2),
+    );
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = this.isCompactGpu ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
@@ -304,11 +332,12 @@ export class GameEngine {
     this.sunLight = new THREE.DirectionalLight(schoolPalette.sunColor.getHex(), 1.65);
     this.sunLight.position.set(12, 22, 14);
     this.sunLight.castShadow = !this.isSoftwareGl;
-    this.sunLight.shadow.mapSize.width = 1024;
-    this.sunLight.shadow.mapSize.height = 1024;
+    const shadowMapSize = this.isCompactGpu ? 512 : 1024;
+    this.sunLight.shadow.mapSize.width = shadowMapSize;
+    this.sunLight.shadow.mapSize.height = shadowMapSize;
     this.sunLight.shadow.camera.near = 2;
-    this.sunLight.shadow.camera.far = 65;
-    const d = 16;
+    this.sunLight.shadow.camera.far = this.isCompactGpu ? 52 : 65;
+    const d = this.isCompactGpu ? 13 : 16;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
@@ -324,7 +353,8 @@ export class GameEngine {
     this.scene.add(rimLight);
 
     // 5. Procedural textures & shared materials
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const rawMaxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const maxAniso = this.isCompactGpu ? Math.min(4, rawMaxAniso) : rawMaxAniso;
     this.textures = createProceduralTextures(maxAniso);
     this.materials = createWorldMaterials();
 
@@ -336,7 +366,7 @@ export class GameEngine {
       metalness: 0.0,
     });
     const sideGround = new THREE.Mesh(
-      new THREE.PlaneGeometry(180, 175, 6, 48),
+      new THREE.PlaneGeometry(180, 175, 6, 32),
       this.sideGroundMaterial,
     );
     sideGround.rotation.x = -Math.PI / 2;
@@ -351,7 +381,7 @@ export class GameEngine {
       roughness: 0.88,
       metalness: 0.02,
     });
-    const roadMesh = new THREE.Mesh(new THREE.PlaneGeometry(7.6, 175, 4, 48), this.roadMaterial);
+    const roadMesh = new THREE.Mesh(new THREE.PlaneGeometry(7.6, 175, 4, 32), this.roadMaterial);
     roadMesh.rotation.x = -Math.PI / 2;
     roadMesh.position.set(0, 0, -65);
     roadMesh.receiveShadow = true;
@@ -364,7 +394,7 @@ export class GameEngine {
       roughness: 0.86,
     });
     [-4.12, 4.12].forEach((cx) => {
-      const curb = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.16, 175, 1, 1, 48), this.curbMaterial);
+      const curb = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.16, 175, 1, 1, 32), this.curbMaterial);
       curb.position.set(cx, 0.06, -65);
       curb.receiveShadow = true;
       this.scene.add(curb);
@@ -706,11 +736,13 @@ export class GameEngine {
   private clearDynamicEntities(): void {
     for (const obs of this.obstacles) {
       this.scene.remove(obs.group);
+      disposeGroupGeometries(obs.group);
     }
     this.obstacles = [];
 
     for (const col of this.collectibles) {
       this.scene.remove(col.group);
+      disposeGroupGeometries(col.group);
     }
     this.collectibles = [];
 
@@ -721,11 +753,13 @@ export class GameEngine {
 
     for (const item of this.scenery) {
       this.scene.remove(item.group);
+      disposeGroupGeometries(item.group);
     }
     this.scenery = [];
 
     for (const item of this.backdropScenery) {
       this.scene.remove(item.group);
+      disposeGroupGeometries(item.group);
     }
     this.backdropScenery = [];
   }
@@ -754,13 +788,15 @@ export class GameEngine {
       return;
     }
     this.lastAppliedCurve = this.curveAmount;
+    const c = this.curveAmount;
 
     for (const item of this.bendableTrackMeshes) {
       const posAttr = item.mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+      const arr = posAttr.array as Float32Array;
       const { baseX, worldZ } = item;
       for (let i = 0; i < baseX.length; i++) {
         const d = worldZ[i] < 0 ? -worldZ[i] : 0;
-        posAttr.setX(i, baseX[i] + this.curveAmount * d * d);
+        arr[i * 3] = baseX[i] + c * d * d;
       }
       posAttr.needsUpdate = true;
     }
@@ -1782,6 +1818,7 @@ export class GameEngine {
       this.applyCurveToObject(s.group, s.baseX, s.z);
       if (s.z > 16) {
         this.scene.remove(s.group);
+        disposeGroupGeometries(s.group);
         this.scenery.splice(i, 1);
       }
     }
@@ -1799,6 +1836,7 @@ export class GameEngine {
       this.applyCurveToObject(b.group, b.baseX, b.z);
       if (b.z > 20) {
         this.scene.remove(b.group);
+        disposeGroupGeometries(b.group);
         this.backdropScenery.splice(i, 1);
       }
     }
@@ -1924,6 +1962,7 @@ export class GameEngine {
 
       if (oz > 16) {
         this.scene.remove(obs.group);
+        disposeGroupGeometries(obs.group);
         this.obstacles.splice(i, 1);
       }
     }
@@ -1989,6 +2028,7 @@ export class GameEngine {
         });
 
         this.scene.remove(col.group);
+        disposeGroupGeometries(col.group);
         this.collectibles.splice(i, 1);
         this.pushHud(true);
         continue;
@@ -1996,6 +2036,7 @@ export class GameEngine {
 
       if (cz > 14) {
         this.scene.remove(col.group);
+        disposeGroupGeometries(col.group);
         this.collectibles.splice(i, 1);
       }
     }
@@ -2003,9 +2044,9 @@ export class GameEngine {
     // 7. Smooth dynamic chase camera
     this.updateCamera(dt);
 
-    // 8. Throttled HUD updates (~12 Hz) for smooth zero-jank score counter
+    // 8. Throttled HUD updates (~8 Hz) for smooth zero-jank score counter
     const now = performance.now();
-    if (now - this.lastHudPushTime > 85) {
+    if (now - this.lastHudPushTime > 120) {
       this.pushHud(false);
     }
   }
@@ -2069,10 +2110,12 @@ export class GameEngine {
 
   private pushHud(force: boolean): void {
     const now = performance.now();
-    if (!force && now - this.lastHudPushTime < 80) return;
-    this.lastHudPushTime = now;
-
+    if (!force && now - this.lastHudPushTime < 120) return;
     const intScore = Math.floor(this.score);
+    if (!force && intScore === this.lastPushedScore) return;
+    this.lastHudPushTime = now;
+    this.lastPushedScore = intScore;
+
     const snapshot: HudSnapshot = {
       phase: this.phase,
       score: intScore,
@@ -2092,6 +2135,9 @@ export class GameEngine {
   private handleResize(): void {
     const width = Math.max(1, this.container.clientWidth);
     const height = Math.max(1, this.container.clientHeight);
+    this.renderer.setPixelRatio(
+      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, this.isCompactGpu ? 1.5 : 2),
+    );
     this.camera.aspect = width / height;
     const baseFov = this.camera.aspect < 0.7 ? 66 : this.camera.aspect < 1.0 ? 60 : 54;
     this.camera.fov = baseFov;

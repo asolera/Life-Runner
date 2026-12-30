@@ -125,7 +125,7 @@ export class ProceduralSkyDome {
   private material: THREE.ShaderMaterial;
 
   constructor() {
-    const geometry = new THREE.SphereGeometry(148, 32, 20);
+    const geometry = new THREE.SphereGeometry(200, 40, 28);
     this.material = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
@@ -199,7 +199,7 @@ export class ProceduralSkyDome {
           float elev = dir.y;
 
           // 1. Rayleigh atmospheric gradient from horizon to zenith
-          float horizonFactor = pow(1.0 - clamp(elev, 0.0, 1.0), 2.4);
+          float horizonFactor = pow(1.0 - clamp(elev, 0.0, 1.0), 2.35);
           vec3 sky = mix(uZenithColor, uHorizonColor, horizonFactor);
 
           // Subtle ground bounce below horizon
@@ -207,50 +207,67 @@ export class ProceduralSkyDome {
             sky = mix(uHorizonColor, uGroundColor, smoothstep(0.0, -0.25, elev));
           }
 
-          // 2. Mie forward light scattering halo + crisp celestial sun/moon disc
+          // 2. Restrained Mie forward scattering halo + soft celestial sun/moon disc
           float sunDot = max(0.0, dot(dir, normalize(uSunDir)));
-          float visibility = 1.0 - uStorm * 0.85 - uRain * 0.25;
-          visibility = clamp(visibility, 0.08, 1.0);
+          float visibility = 1.0 - uStorm * 0.88 - uRain * 0.40;
+          visibility = clamp(visibility, 0.04, 1.0);
 
-          float mieWide = pow(sunDot, 5.0) * (0.28 + uSunset * 0.55) * (1.0 - uNight * 0.72);
-          float mieTight = pow(sunDot, 36.0) * (0.55 + uSunset * 0.6) * (1.0 - uNight * 0.55);
-          float disc = smoothstep(0.9968, 0.9988, sunDot) * (1.45 - uNight * 0.45);
+          float mieWide = pow(sunDot, 7.0) * (0.06 + uSunset * 0.14) * (1.0 - uNight * 0.82);
+          float mieTight = pow(sunDot, 48.0) * (0.14 + uSunset * 0.16) * (1.0 - uNight * 0.68);
+          float disc = smoothstep(0.9975, 0.9992, sunDot) * (0.48 - uNight * 0.18);
           sky += uSunColor * (mieWide + mieTight + disc) * visibility;
 
-          // 3. Procedural FBM drifting volumetric clouds lit by atmospheric scatter
-          if (elev > 0.02) {
-            vec2 cloudUv = dir.xz / (elev + 0.22) * 1.35;
-            cloudUv.y -= uTime * (0.045 + uStorm * 0.09);
-            cloudUv.x += uTime * 0.015;
+          // 3. Curved-shell procedural FBM clouds in linear color space (seamless at night & during rain)
+          float cloudCover = 0.0;
+          if (elev > 0.01) {
+            float shellY = sqrt(elev * elev + 0.18);
+            vec2 cloudUv = dir.xz / (shellY + 0.24) * 1.25;
+            cloudUv.y -= uTime * (0.022 + uStorm * 0.038);
+            cloudUv.x += uTime * 0.008;
             float n = fbmClouds(cloudUv);
 
-            float cloudThreshold = mix(0.54, 0.30, clamp(uRain * 0.85 + uStorm * 0.35, 0.0, 1.0));
-            float cloudMask = smoothstep(cloudThreshold, cloudThreshold + 0.28, n);
-            cloudMask *= smoothstep(0.02, 0.22, elev);
+            float overcast = clamp(uRain * 0.85 + uStorm * 0.35, 0.0, 1.0);
+            float cloudThreshold = mix(0.55, 0.34, overcast);
+            float cloudMask = smoothstep(cloudThreshold, cloudThreshold + 0.30, n);
+            // Smooth gradual rise from horizon so clouds never form a detached 3D rim
+            cloudMask *= smoothstep(0.03, 0.38, elev);
+            cloudCover = cloudMask;
 
-            vec3 cloudBright = mix(vec3(0.98, 0.97, 0.95), uSunColor * 1.15, uSunset * 0.8 + mieWide * 0.7);
-            cloudBright = mix(cloudBright, vec3(0.24, 0.30, 0.44), uNight * 0.82);
-            vec3 cloudDark = mix(vec3(0.58, 0.64, 0.72), vec3(0.20, 0.25, 0.33), clamp(uStorm + uNight * 0.7, 0.0, 1.0));
-            vec3 cloudCol = mix(cloudDark, cloudBright, smoothstep(0.35, 0.82, n) * (1.0 - uStorm * 0.45));
+            // Linear-space cloud colors anchored to sky palette so night/rain clouds stay naturally dark
+            vec3 dayCloudBright = mix(vec3(0.54, 0.56, 0.58), uSunColor * 0.62, uSunset * 0.60 + mieWide * 0.55);
+            vec3 dayCloudDark = mix(uHorizonColor * 0.55, vec3(0.11, 0.14, 0.19), overcast * 0.78);
+            vec3 nightCloudBright = uHorizonColor * 1.15 + vec3(0.012, 0.018, 0.032);
+            vec3 nightCloudDark = uZenithColor * 0.85 + vec3(0.004, 0.007, 0.014);
 
-            sky = mix(sky, cloudCol, cloudMask * (0.62 + uRain * 0.32));
+            vec3 cloudBright = mix(dayCloudBright, nightCloudBright, uNight);
+            vec3 cloudDark = mix(dayCloudDark, nightCloudDark, uNight);
+            vec3 cloudCol = mix(cloudDark, cloudBright, smoothstep(0.36, 0.84, n) * (1.0 - uStorm * 0.52));
+
+            sky = mix(sky, cloudCol, cloudMask * mix(0.52, 0.78, overcast));
           }
 
-          // 4. Twinkling night starfield baked into the sky dome
+          // 4. Twinkling night starfield (hidden behind clouds & rain)
           if (uNight > 0.08 && elev > 0.08) {
-            vec2 starCell = floor(dir.xz / (elev + 0.35) * 95.0);
-            float starRand = hash21(starCell);
-            if (starRand > 0.992) {
-              float twinkle = 0.6 + 0.4 * sin(uTime * 3.8 + starRand * 200.0);
-              float starAlpha = uNight * (1.0 - uStorm * 0.85) * smoothstep(0.08, 0.35, elev) * twinkle;
-              sky += vec3(0.92, 0.96, 1.0) * starAlpha * 1.2;
+            float starClear = 1.0 - clamp(uRain * 0.92 + uStorm * 0.95 + cloudCover * 0.95, 0.0, 1.0);
+            if (starClear > 0.02) {
+              vec2 starCell = floor(dir.xz / (elev + 0.35) * 95.0);
+              float starRand = hash21(starCell);
+              if (starRand > 0.992) {
+                float twinkle = 0.6 + 0.4 * sin(uTime * 3.8 + starRand * 200.0);
+                float starAlpha = uNight * starClear * smoothstep(0.08, 0.35, elev) * twinkle;
+                sky += vec3(0.78, 0.85, 0.96) * starAlpha * 0.85;
+              }
             }
           }
 
           // 5. Electric storm sheet-lightning glow across upper clouds
           if (uFlash > 0.01) {
-            sky += vec3(0.76, 0.88, 1.0) * uFlash * (0.45 + smoothstep(0.0, 0.5, elev) * 0.35);
+            sky += vec3(0.55, 0.68, 0.86) * uFlash * (0.18 + smoothstep(0.0, 0.5, elev) * 0.16);
           }
+
+          // 6. Seamless horizon atmospheric mist blend into scene fog
+          float horizonHaze = pow(1.0 - clamp(elev, 0.0, 1.0), 3.6);
+          sky = mix(sky, uHorizonColor, horizonHaze * (0.42 + uRain * 0.48));
 
           gl_FragColor = vec4(sky, 1.0);
         }
@@ -368,9 +385,9 @@ export class VolumetricLightShafts {
     rainIntensity: number,
     curveAmount: number,
   ): void {
-    // Volumetric shafts glow warmest & strongest at Day/Sunset, soft silver at Night, dim in heavy rain
+    // Volumetric shafts stay very subtle so they never wash out road readability
     const baseOpacity =
-      (0.16 + sunsetWeight * 0.14 - nightWeight * 0.08) * (1 - rainIntensity * 0.82);
+      (0.035 + sunsetWeight * 0.035 - nightWeight * 0.02) * (1 - rainIntensity * 0.9);
     const clamped = Math.max(0, baseOpacity);
     this.group.visible = clamped > 0.01;
     if (!this.group.visible) return;

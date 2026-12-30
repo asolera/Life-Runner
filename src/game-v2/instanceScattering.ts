@@ -444,12 +444,25 @@ export class V2InstanceScatterSystem {
   private leafData: ScatterRecord[] = [];
   private groveData: ScatterRecord[] = [];
 
+  private readonly grassCount: number;
+  private readonly flowerCount: number;
+  private readonly pebbleCount: number;
+  private readonly leafCount: number;
+  private readonly groveCount: number;
+  private readonly compactGpu: boolean;
+
   // Only locally created geometries & materials (shared foliageLib resources are disposed by foliageLib)
   private geometries: THREE.BufferGeometry[] = [];
   private materials: THREE.Material[] = [];
 
-  constructor(v2Tex: V2ProceduralTextureSet, foliage: V2FoliageLibrary) {
+  constructor(v2Tex: V2ProceduralTextureSet, foliage: V2FoliageLibrary, compactGpu = false) {
     this.group = new THREE.Group();
+    this.compactGpu = compactGpu;
+    this.grassCount = compactGpu ? 560 : 920;
+    this.flowerCount = compactGpu ? 140 : 220;
+    this.pebbleCount = compactGpu ? 72 : 120;
+    this.leafCount = compactGpu ? 64 : 100;
+    this.groveCount = compactGpu ? 60 : 84;
 
     // 1. Dense 3D Sculpted Multi-Blade Roadside Grass Carpet (920 tufts x 14 blades = 12,880 3D blades in 1 draw call!)
     const grassGeo = create3DGrassTuftGeometry();
@@ -465,11 +478,11 @@ export class V2InstanceScatterSystem {
     this.geometries.push(grassGeo);
     this.materials.push(grassMat);
 
-    this.grassMesh = new THREE.InstancedMesh(grassGeo, grassMat, 920);
-    this.grassMesh.receiveShadow = true;
+    this.grassMesh = new THREE.InstancedMesh(grassGeo, grassMat, this.grassCount);
+    this.grassMesh.receiveShadow = !compactGpu;
     this.grassMesh.frustumCulled = false;
 
-    // 2. Sculpted 3D Roadside Wildflowers & Meadow Blooms (220 clusters, stems & blossoms wind-locked!)
+    // 2. Sculpted 3D Roadside Wildflowers & Meadow Blooms (stems & blossoms wind-locked!)
     const flowerGeos = create3DWildflowerClusterGeometries();
     const flowerStemMat = new THREE.MeshStandardMaterial({
       color: 0x4f8e3b,
@@ -503,15 +516,15 @@ export class V2InstanceScatterSystem {
     this.geometries.push(flowerGeos.stemsGeo, flowerGeos.bloomsGeo);
     this.materials.push(flowerStemMat, flowerBloomMat);
 
-    this.flowerStemMesh = new THREE.InstancedMesh(flowerGeos.stemsGeo, flowerStemMat, 220);
-    this.flowerStemMesh.receiveShadow = true;
+    this.flowerStemMesh = new THREE.InstancedMesh(flowerGeos.stemsGeo, flowerStemMat, this.flowerCount);
+    this.flowerStemMesh.receiveShadow = !compactGpu;
     this.flowerStemMesh.frustumCulled = false;
 
-    this.flowerBloomMesh = new THREE.InstancedMesh(flowerGeos.bloomsGeo, flowerBloomMat, 220);
-    this.flowerBloomMesh.receiveShadow = true;
+    this.flowerBloomMesh = new THREE.InstancedMesh(flowerGeos.bloomsGeo, flowerBloomMat, this.flowerCount);
+    this.flowerBloomMesh.receiveShadow = !compactGpu;
     this.flowerBloomMesh.frustumCulled = false;
 
-    // 3. Roadside Pebbles & Cobbles (120 instances)
+    // 3. Roadside Pebbles & Cobbles
     const pebbleGeo = ensureAoUv(new THREE.DodecahedronGeometry(0.14, 0));
     const pebbleMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
@@ -525,12 +538,12 @@ export class V2InstanceScatterSystem {
     this.geometries.push(pebbleGeo);
     this.materials.push(pebbleMat);
 
-    this.pebbleMesh = new THREE.InstancedMesh(pebbleGeo, pebbleMat, 120);
+    this.pebbleMesh = new THREE.InstancedMesh(pebbleGeo, pebbleMat, this.pebbleCount);
     this.pebbleMesh.castShadow = false;
-    this.pebbleMesh.receiveShadow = true;
+    this.pebbleMesh.receiveShadow = !compactGpu;
     this.pebbleMesh.frustumCulled = false;
 
-    // 4. Fallen Leaves & Petals (100 instances)
+    // 4. Fallen Leaves & Petals
     const leafGeo = ensureAoUv(new THREE.PlaneGeometry(0.24, 0.16));
     leafGeo.rotateX(-Math.PI / 2);
     const leafMat = new THREE.MeshStandardMaterial({
@@ -545,11 +558,11 @@ export class V2InstanceScatterSystem {
     this.geometries.push(leafGeo);
     this.materials.push(leafMat);
 
-    this.leafMesh = new THREE.InstancedMesh(leafGeo, leafMat, 100);
-    this.leafMesh.receiveShadow = true;
+    this.leafMesh = new THREE.InstancedMesh(leafGeo, leafMat, this.leafCount);
+    this.leafMesh.receiveShadow = !compactGpu;
     this.leafMesh.frustumCulled = false;
 
-    // 5. Distant Horizon Botanical Grove Trees (84 flared trunks + 84 layered botanical leaf canopies!)
+    // 5. Distant Horizon Botanical Grove Trees
     const trunkMat = new THREE.MeshStandardMaterial({
       color: 0x6b4b2e,
       map: v2Tex.bark.albedoDetail,
@@ -560,12 +573,12 @@ export class V2InstanceScatterSystem {
     });
     this.materials.push(trunkMat);
 
-    this.groveTrunkMesh = new THREE.InstancedMesh(foliage.distantWoodGeo, trunkMat, 84);
+    this.groveTrunkMesh = new THREE.InstancedMesh(foliage.distantWoodGeo, trunkMat, this.groveCount);
     this.groveTrunkMesh.frustumCulled = false;
     this.groveCanopyMesh = new THREE.InstancedMesh(
       foliage.distantCanopyGeo,
       foliage.distantCanopyMat,
-      84,
+      this.groveCount,
     );
     this.groveCanopyMesh.frustumCulled = false;
 
@@ -584,36 +597,34 @@ export class V2InstanceScatterSystem {
 
   private seedAll(initialBiome: BiomeId): void {
     const rand = mulberry32(902107);
+    const vergeCount = Math.floor(this.grassCount * 0.57);
+    const vergeLanes = Math.max(1, Math.floor(vergeCount / 2));
+    const grassScaleBoost = this.compactGpu ? 1.12 : 1.0;
 
-    // 1. Seed 920 dense 3D grass tufts using ecological verge layering:
-    //    - First 520 tightly border the road curb (x = ±4.22 .. ±6.85) with stratified Z coverage
-    //    - Remaining 400 blanket the outer roadside meadow (x = ±6.6 .. ±17.8)
-    for (let i = 0; i < 920; i++) {
+    // 1. Seed dense 3D grass tufts using ecological verge layering
+    for (let i = 0; i < this.grassCount; i++) {
       const side = i % 2 === 0 ? -1 : 1;
-      const isVergeBand = i < 520;
+      const isVergeBand = i < vergeCount;
       let baseX: number;
       let z: number;
       let s: number;
 
       if (isVergeBand) {
-        // Stratified along Z so there are never bald gaps right next to the road!
         const laneIndex = Math.floor(i / 2);
-        const zBand = (laneIndex + rand()) / 260;
+        const zBand = (laneIndex + rand()) / vergeLanes;
         z = FRONT_Z - zBand * SPAN_Z;
-        // Heavily hug the immediate curb seam while gently tapering back into the verge
         const dist = Math.pow(rand(), 1.65) * 2.65;
         baseX = side * (4.24 + dist);
-        // Slightly lower & tighter right against the curb, lusher 1m back
         const heightBias = 0.72 + Math.min(1, dist / 1.4) * 0.38;
-        s = (0.85 + rand() * 0.55) * heightBias;
+        s = (0.85 + rand() * 0.55) * heightBias * grassScaleBoost;
       } else {
         z = FRONT_Z - rand() * SPAN_Z;
         const dist = Math.pow(rand(), 1.25) * 11.4;
         baseX = side * (6.45 + dist);
-        s = 0.95 + rand() * 0.85;
+        s = (0.95 + rand() * 0.85) * grassScaleBoost;
       }
 
-      this.grassData.push({
+      const rec: ScatterRecord = {
         baseX,
         z,
         scaleX: s * (0.9 + rand() * 0.42),
@@ -624,20 +635,23 @@ export class V2InstanceScatterSystem {
         tiltZ: (rand() - 0.5) * 0.1,
         phase: rand() * Math.PI * 2,
         yOffset: -0.025,
-      });
+      };
+      this.grassData.push(rec);
+      this.bakeStaticMatrix(this.grassMesh, i, rec);
       this.assignColor(this.grassMesh, i, GRASS_PALETTES[initialBiome]);
     }
 
-    // 2. Seed 220 sculpted 3D roadside wildflower clusters nestled in the grassy verge
-    for (let i = 0; i < 220; i++) {
+    // 2. Seed sculpted 3D roadside wildflower clusters nestled in the grassy verge
+    const flowerLanes = Math.max(1, Math.floor(this.flowerCount / 2));
+    for (let i = 0; i < this.flowerCount; i++) {
       const side = i % 2 === 0 ? -1 : 1;
-      const zBand = (Math.floor(i / 2) + rand()) / 110;
+      const zBand = (Math.floor(i / 2) + rand()) / flowerLanes;
       const z = FRONT_Z - zBand * SPAN_Z;
       const dist = Math.pow(rand(), 1.35) * 7.8;
       const baseX = side * (4.52 + dist);
-      const s = 0.82 + rand() * 0.52;
+      const s = (0.82 + rand() * 0.52) * (this.compactGpu ? 1.08 : 1.0);
 
-      this.flowerData.push({
+      const rec: ScatterRecord = {
         baseX,
         z,
         scaleX: s,
@@ -648,12 +662,15 @@ export class V2InstanceScatterSystem {
         tiltZ: (rand() - 0.5) * 0.1,
         phase: rand() * Math.PI * 2,
         yOffset: -0.02,
-      });
+      };
+      this.flowerData.push(rec);
+      this.bakeStaticMatrix(this.flowerStemMesh, i, rec);
+      this.flowerBloomMesh.setMatrixAt(i, _dummy.matrix);
       this.assignColor(this.flowerBloomMesh, i, FLOWER_PALETTES[initialBiome]);
     }
 
     // 3. Seed pebbles hugging the curb seam & verge edges
-    for (let i = 0; i < 120; i++) {
+    for (let i = 0; i < this.pebbleCount; i++) {
       const side = i % 2 === 0 ? -1 : 1;
       const onRoadEdge = rand() < 0.35;
       const baseX = onRoadEdge
@@ -661,7 +678,7 @@ export class V2InstanceScatterSystem {
         : side * (4.35 + rand() * 5.8);
       const z = FRONT_Z - rand() * SPAN_Z;
       const s = 0.55 + rand() * 0.95;
-      this.pebbleData.push({
+      const rec: ScatterRecord = {
         baseX,
         z,
         scaleX: s * (0.9 + rand() * 0.5),
@@ -672,17 +689,19 @@ export class V2InstanceScatterSystem {
         tiltZ: (rand() - 0.5) * 0.4,
         phase: 0,
         yOffset: 0.03,
-      });
+      };
+      this.pebbleData.push(rec);
+      this.bakeStaticMatrix(this.pebbleMesh, i, rec);
       this.assignColor(this.pebbleMesh, i, PEBBLE_PALETTE);
     }
 
     // 4. Seed scattered leaves & petals along shoulders and sidewalks
-    for (let i = 0; i < 100; i++) {
+    for (let i = 0; i < this.leafCount; i++) {
       const side = i % 2 === 0 ? -1 : 1;
       const baseX = side * (3.45 + rand() * 7.5);
       const z = FRONT_Z - rand() * SPAN_Z;
       const s = 0.7 + rand() * 0.75;
-      this.leafData.push({
+      const rec: ScatterRecord = {
         baseX,
         z,
         scaleX: s,
@@ -693,17 +712,19 @@ export class V2InstanceScatterSystem {
         tiltZ: (rand() - 0.5) * 0.12,
         phase: rand() * Math.PI * 2,
         yOffset: 0.035 + rand() * 0.015,
-      });
+      };
+      this.leafData.push(rec);
+      this.bakeStaticMatrix(this.leafMesh, i, rec);
       this.assignColor(this.leafMesh, i, LEAF_PALETTES[initialBiome]);
     }
 
     // 5. Seed outer horizon instanced botanical grove trees (x = ±16..42)
-    for (let i = 0; i < 84; i++) {
+    for (let i = 0; i < this.groveCount; i++) {
       const side = i % 2 === 0 ? -1 : 1;
       const baseX = side * (16.5 + rand() * 25.0);
       const z = FRONT_Z - rand() * SPAN_Z;
       const s = 0.88 + rand() * 0.9;
-      this.groveData.push({
+      const rec: ScatterRecord = {
         baseX,
         z,
         scaleX: s * (0.88 + rand() * 0.32),
@@ -714,12 +735,27 @@ export class V2InstanceScatterSystem {
         tiltZ: (rand() - 0.5) * 0.06,
         phase: rand() * Math.PI * 2,
         yOffset: -0.05,
-      });
+      };
+      this.groveData.push(rec);
+      this.bakeStaticMatrix(this.groveTrunkMesh, i, rec);
+      this.groveCanopyMesh.setMatrixAt(i, _dummy.matrix);
       this.assignColor(this.groveCanopyMesh, i, GROVE_PALETTES[initialBiome]);
     }
 
     this.markColorsDirty();
     this.update(0, 0, 0, 0, initialBiome, true);
+  }
+
+  /**
+   * Bakes static rotation + scale + Y-offset into an instance's 4x4 matrix once at startup.
+   * Subsequent per-frame scrolling updates ONLY X and Z translation directly in the Float32Array!
+   */
+  private bakeStaticMatrix(mesh: THREE.InstancedMesh, idx: number, r: ScatterRecord): void {
+    _dummy.position.set(r.baseX, r.yOffset, r.z);
+    _dummy.rotation.set(r.tiltX, r.rotY, r.tiltZ);
+    _dummy.scale.set(r.scaleX, r.scaleY, r.scaleZ);
+    _dummy.updateMatrix();
+    mesh.setMatrixAt(idx, _dummy.matrix);
   }
 
   private assignColor(mesh: THREE.InstancedMesh, idx: number, palette: number[]): void {
@@ -757,7 +793,7 @@ export class V2InstanceScatterSystem {
 
   public update(
     dt: number,
-    time: number,
+    _time: number,
     forwardSpeed: number,
     curveAmount: number,
     currentBiome: BiomeId,
@@ -771,7 +807,8 @@ export class V2InstanceScatterSystem {
     let leafColorDirty = false;
     let groveColorDirty = false;
 
-    // 1. Update dense 3D grass carpet (wind gusts & SSS computed entirely on GPU!)
+    // 1. Fast direct Float32Array translation updates (rotation + scale pre-baked once at startup!)
+    const grassArr = this.grassMesh.instanceMatrix.array as Float32Array;
     for (let i = 0; i < this.grassData.length; i++) {
       const r = this.grassData[i];
       r.z += dz;
@@ -780,19 +817,19 @@ export class V2InstanceScatterSystem {
         this.assignColor(this.grassMesh, i, GRASS_PALETTES[currentBiome]);
         grassColorDirty = true;
       }
-      const d = Math.max(0, -r.z);
-      _dummy.position.set(r.baseX + curveAmount * d * d, r.yOffset, r.z);
-      _dummy.rotation.set(r.tiltX, r.rotY, r.tiltZ);
-      _dummy.scale.set(r.scaleX, r.scaleY, r.scaleZ);
-      _dummy.updateMatrix();
-      this.grassMesh.setMatrixAt(i, _dummy.matrix);
+      const d = r.z < 0 ? -r.z : 0;
+      const off = i * 16;
+      grassArr[off + 12] = r.baseX + curveAmount * d * d;
+      grassArr[off + 14] = r.z;
     }
     this.grassMesh.instanceMatrix.needsUpdate = true;
     if (grassColorDirty && this.grassMesh.instanceColor) {
       this.grassMesh.instanceColor.needsUpdate = true;
     }
 
-    // 2. Update 3D roadside wildflowers (shared matrix keeps stems & petals locked together!)
+    // 2. Update 3D roadside wildflowers (shared X/Z keeps stems & petals locked together!)
+    const stemArr = this.flowerStemMesh.instanceMatrix.array as Float32Array;
+    const bloomArr = this.flowerBloomMesh.instanceMatrix.array as Float32Array;
     for (let i = 0; i < this.flowerData.length; i++) {
       const r = this.flowerData[i];
       r.z += dz;
@@ -801,13 +838,13 @@ export class V2InstanceScatterSystem {
         this.assignColor(this.flowerBloomMesh, i, FLOWER_PALETTES[currentBiome]);
         flowerColorDirty = true;
       }
-      const d = Math.max(0, -r.z);
-      _dummy.position.set(r.baseX + curveAmount * d * d, r.yOffset, r.z);
-      _dummy.rotation.set(r.tiltX, r.rotY, r.tiltZ);
-      _dummy.scale.set(r.scaleX, r.scaleY, r.scaleZ);
-      _dummy.updateMatrix();
-      this.flowerStemMesh.setMatrixAt(i, _dummy.matrix);
-      this.flowerBloomMesh.setMatrixAt(i, _dummy.matrix);
+      const d = r.z < 0 ? -r.z : 0;
+      const x = r.baseX + curveAmount * d * d;
+      const off = i * 16;
+      stemArr[off + 12] = x;
+      stemArr[off + 14] = r.z;
+      bloomArr[off + 12] = x;
+      bloomArr[off + 14] = r.z;
     }
     this.flowerStemMesh.instanceMatrix.needsUpdate = true;
     this.flowerBloomMesh.instanceMatrix.needsUpdate = true;
@@ -816,22 +853,22 @@ export class V2InstanceScatterSystem {
     }
 
     // 3. Update roadside pebbles
+    const pebbleArr = this.pebbleMesh.instanceMatrix.array as Float32Array;
     for (let i = 0; i < this.pebbleData.length; i++) {
       const r = this.pebbleData[i];
       r.z += dz;
       if (r.z > FRONT_Z) {
         r.z -= SPAN_Z;
       }
-      const d = Math.max(0, -r.z);
-      _dummy.position.set(r.baseX + curveAmount * d * d, r.yOffset, r.z);
-      _dummy.rotation.set(r.tiltX, r.rotY, r.tiltZ);
-      _dummy.scale.set(r.scaleX, r.scaleY, r.scaleZ);
-      _dummy.updateMatrix();
-      this.pebbleMesh.setMatrixAt(i, _dummy.matrix);
+      const d = r.z < 0 ? -r.z : 0;
+      const off = i * 16;
+      pebbleArr[off + 12] = r.baseX + curveAmount * d * d;
+      pebbleArr[off + 14] = r.z;
     }
     this.pebbleMesh.instanceMatrix.needsUpdate = true;
 
     // 4. Update wind-scattered leaves & petals
+    const leafArr = this.leafMesh.instanceMatrix.array as Float32Array;
     for (let i = 0; i < this.leafData.length; i++) {
       const r = this.leafData[i];
       r.z += dz;
@@ -840,12 +877,10 @@ export class V2InstanceScatterSystem {
         this.assignColor(this.leafMesh, i, LEAF_PALETTES[currentBiome]);
         leafColorDirty = true;
       }
-      const d = Math.max(0, -r.z);
-      _dummy.position.set(r.baseX + curveAmount * d * d, r.yOffset, r.z);
-      _dummy.rotation.set(r.tiltX, r.rotY + Math.sin(time * 1.4 + r.phase) * 0.12, r.tiltZ);
-      _dummy.scale.set(r.scaleX, r.scaleY, r.scaleZ);
-      _dummy.updateMatrix();
-      this.leafMesh.setMatrixAt(i, _dummy.matrix);
+      const d = r.z < 0 ? -r.z : 0;
+      const off = i * 16;
+      leafArr[off + 12] = r.baseX + curveAmount * d * d;
+      leafArr[off + 14] = r.z;
     }
     this.leafMesh.instanceMatrix.needsUpdate = true;
     if (leafColorDirty && this.leafMesh.instanceColor) {
@@ -853,6 +888,8 @@ export class V2InstanceScatterSystem {
     }
 
     // 5. Update distant horizon botanical grove trees
+    const trunkArr = this.groveTrunkMesh.instanceMatrix.array as Float32Array;
+    const canopyArr = this.groveCanopyMesh.instanceMatrix.array as Float32Array;
     for (let i = 0; i < this.groveData.length; i++) {
       const r = this.groveData[i];
       r.z += dz;
@@ -861,13 +898,13 @@ export class V2InstanceScatterSystem {
         this.assignColor(this.groveCanopyMesh, i, GROVE_PALETTES[currentBiome]);
         groveColorDirty = true;
       }
-      const d = Math.max(0, -r.z);
-      _dummy.position.set(r.baseX + curveAmount * d * d, r.yOffset, r.z);
-      _dummy.rotation.set(r.tiltX, r.rotY, r.tiltZ);
-      _dummy.scale.set(r.scaleX, r.scaleY, r.scaleZ);
-      _dummy.updateMatrix();
-      this.groveTrunkMesh.setMatrixAt(i, _dummy.matrix);
-      this.groveCanopyMesh.setMatrixAt(i, _dummy.matrix);
+      const d = r.z < 0 ? -r.z : 0;
+      const x = r.baseX + curveAmount * d * d;
+      const off = i * 16;
+      trunkArr[off + 12] = x;
+      trunkArr[off + 14] = r.z;
+      canopyArr[off + 12] = x;
+      canopyArr[off + 14] = r.z;
     }
     this.groveTrunkMesh.instanceMatrix.needsUpdate = true;
     this.groveCanopyMesh.instanceMatrix.needsUpdate = true;

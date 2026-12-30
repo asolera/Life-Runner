@@ -27,8 +27,8 @@ export interface ObjectDetailTexturePack {
 }
 
 export interface V2ProceduralTextureSet {
-  road: PbrTextureMaps;
-  roadPuddleMask: THREE.DataTexture;
+  road?: PbrTextureMaps;
+  roadPuddleMask?: THREE.DataTexture;
   sideGround: PbrTextureMaps;
   stone: ObjectDetailTexturePack;
   bark: ObjectDetailTexturePack;
@@ -44,7 +44,7 @@ export interface V2ProceduralTextureSet {
   fur: ObjectDetailTexturePack;
   fabric: ObjectDetailTexturePack;
   contactShadowTexture: THREE.CanvasTexture;
-  particleGlowTexture: THREE.CanvasTexture;
+  particleGlowTexture?: THREE.CanvasTexture;
   dispose: () => void;
 }
 
@@ -814,19 +814,7 @@ export async function createV2ProceduralTexturesAsync(
     return false;
   };
 
-  onStepProgress?.(0.05, 'Gerando asfalto procedural e mapa de poças...');
-  await yieldToBrowserFrame();
-  if (abortIfCancelled()) return null;
-  const roadResult = createRoadPbrSuite(aniso);
-  created.push(
-    roadResult.pbr.map,
-    roadResult.pbr.normalMap,
-    roadResult.pbr.roughnessMap,
-    roadResult.pbr.aoMap,
-    roadResult.puddleMask,
-  );
-
-  onStepProgress?.(0.22, 'Gerando terreno, pedras e vegetação...');
+  onStepProgress?.(0.12, 'Gerando terreno, pedras e vegetação...');
   await yieldToBrowserFrame();
   if (abortIfCancelled()) return null;
   const sideGround = createSideGroundPbrSuite(aniso);
@@ -837,14 +825,14 @@ export async function createV2ProceduralTexturesAsync(
     sideGround.aoMap,
   );
 
-  onStepProgress?.(0.38, 'Criando bump maps de madeira, pedra e tijolos...');
+  onStepProgress?.(0.32, 'Criando bump maps de madeira, pedra e tijolos...');
   await yieldToBrowserFrame();
   if (abortIfCancelled()) return null;
   const stone = registerPack(createObjectSurfacePack('stone', aniso));
   const bark = registerPack(createObjectSurfacePack('bark', aniso));
   const brick = registerPack(createObjectSurfacePack('brick', aniso));
 
-  onStepProgress?.(0.56, 'Preparando pintura clearcoat, pneus e metais...');
+  onStepProgress?.(0.54, 'Preparando pintura clearcoat, pneus e metais...');
   await yieldToBrowserFrame();
   if (abortIfCancelled()) return null;
   const carPaint = registerPack(createObjectSurfacePack('carPaint', aniso));
@@ -853,7 +841,7 @@ export async function createV2ProceduralTexturesAsync(
   const carGlass = registerPack(createObjectSurfacePack('carGlass', aniso));
   const hazardMetal = registerPack(createObjectSurfacePack('hazardMetal', aniso));
 
-  onStepProgress?.(0.78, 'Criando texturas de vegetais, folhas e pelos...');
+  onStepProgress?.(0.76, 'Criando texturas de vegetais, folhas e pelos...');
   await yieldToBrowserFrame();
   if (abortIfCancelled()) return null;
   const foliage = registerPack(createObjectSurfacePack('foliage', aniso));
@@ -862,16 +850,13 @@ export async function createV2ProceduralTexturesAsync(
   const fur = registerPack(createObjectSurfacePack('fur', aniso));
   const fabric = registerPack(createObjectSurfacePack('fabric', aniso));
 
-  onStepProgress?.(0.95, 'Finalizando mapas de sombra e partículas...');
+  onStepProgress?.(0.95, 'Finalizando mapas de sombra...');
   await yieldToBrowserFrame();
   if (abortIfCancelled()) return null;
   const contactShadowTexture = createContactShadowTexture();
-  const particleGlowTexture = createParticleGlowTexture();
-  created.push(contactShadowTexture, particleGlowTexture);
+  created.push(contactShadowTexture);
 
   return {
-    road: roadResult.pbr,
-    roadPuddleMask: roadResult.puddleMask,
     sideGround,
     stone,
     bark,
@@ -887,7 +872,6 @@ export async function createV2ProceduralTexturesAsync(
     fur,
     fabric,
     contactShadowTexture,
-    particleGlowTexture,
     dispose: () => {
       created.forEach((t) => t.dispose());
     },

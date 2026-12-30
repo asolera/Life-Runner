@@ -61,7 +61,7 @@ const CinematicMotionAndColorShader = {
       float blurAmt = uMotionBlur * edgeMask;
 
       vec3 col = texture2D(tDiffuse, vUv).rgb;
-      if (blurAmt > 0.001) {
+      if (blurAmt > 0.006) {
         vec2 stepVec = toEdge * blurAmt * 0.25;
         vec3 acc = col * 0.32;
         acc += texture2D(tDiffuse, clamp(vUv - stepVec * 0.55, 0.001, 0.999)).rgb * 0.26;
@@ -115,6 +115,7 @@ export class V2PostProcessor {
   private composer: EffectComposer;
   private bloomPass: UnrealBloomPass;
   private cinematicPass: ShaderPass;
+  private readonly bloomScale: number;
 
   constructor(
     renderer: THREE.WebGLRenderer,
@@ -122,16 +123,21 @@ export class V2PostProcessor {
     camera: THREE.PerspectiveCamera,
     width: number,
     height: number,
+    compactGpu = false,
   ) {
+    this.bloomScale = compactGpu ? 0.25 : 0.35;
     this.composer = new EffectComposer(renderer);
     this.composer.addPass(new RenderPass(scene, camera));
 
-    // Compact 0.35x soft bloom for luminous light scattering at half the GPU fragment cost
+    // Compact soft bloom (0.25x on mobile, 0.35x on desktop) tuned so bright emissives glow without washing out the sky
     this.bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(Math.max(1, Math.floor(width * 0.35)), Math.max(1, Math.floor(height * 0.35))),
-      0.34, // strength
-      0.58, // radius
-      0.78, // threshold
+      new THREE.Vector2(
+        Math.max(1, Math.floor(width * this.bloomScale)),
+        Math.max(1, Math.floor(height * this.bloomScale)),
+      ),
+      0.10, // strength
+      0.36, // radius
+      1.05, // threshold
     );
     this.composer.addPass(this.bloomPass);
 
@@ -140,22 +146,32 @@ export class V2PostProcessor {
     this.composer.addPass(this.cinematicPass);
   }
 
+  public setBloomEnabled(enabled: boolean): void {
+    this.bloomPass.enabled = enabled;
+  }
+
   public setSize(width: number, height: number): void {
     this.composer.setSize(width, height);
     this.bloomPass.resolution.set(
-      Math.max(1, Math.floor(width * 0.35)),
-      Math.max(1, Math.floor(height * 0.35)),
+      Math.max(1, Math.floor(width * this.bloomScale)),
+      Math.max(1, Math.floor(height * this.bloomScale)),
     );
   }
 
   public update(params: PostGradeParams): void {
-    // Dynamic light scattering bloom intensifies subtly at Sunset, Night (glowing lamps), and Lightning flashes!
-    this.bloomPass.strength =
-      0.28 +
-      params.sunsetWeight * 0.14 +
-      params.nightWeight * 0.24 +
-      params.lightningFlash * 0.35;
-    this.bloomPass.threshold = THREE.MathUtils.lerp(0.8, 0.64, params.nightWeight * 0.7 + params.sunsetWeight * 0.3);
+    // Keep bloom subtle in daylight so the sky never glares; softly accentuate lamps at night & lightning flashes
+    if (this.bloomPass.enabled) {
+      this.bloomPass.strength =
+        0.09 +
+        params.sunsetWeight * 0.04 +
+        params.nightWeight * 0.09 +
+        params.lightningFlash * 0.16;
+      this.bloomPass.threshold = THREE.MathUtils.lerp(
+        1.06,
+        0.90,
+        params.nightWeight * 0.75 + params.sunsetWeight * 0.25,
+      );
+    }
 
     const u = this.cinematicPass.uniforms;
 
@@ -180,7 +196,7 @@ export class V2PostProcessor {
       sh.lerp(_stormSh, params.stormIntensity * 0.55);
     }
 
-    u.uExposure.value = 1.03 + params.sunsetWeight * 0.03 - params.stormIntensity * 0.05;
+    u.uExposure.value = 0.98 + params.sunsetWeight * 0.02 - params.stormIntensity * 0.04;
     u.uContrast.value = 1.06 + params.sunsetWeight * 0.04 + params.nightWeight * 0.05;
     u.uSaturation.value = 1.12 + params.sunsetWeight * 0.1 - params.stormIntensity * 0.14;
     u.uVignette.value = 0.24 + params.nightWeight * 0.12 + params.boostFactor * 0.12;
